@@ -166,6 +166,7 @@ class TestTesterSideCase(RunCaseHarness):
     def test_dut_command_stream(self):
         self.assertEqual(self.dut_sessions[0].commands, [
             "set fwd rxonly",
+            "start",
             "clear port stats all",
             "clear fwdstats all",
         ] + ["show port stats all"] * 10 + [

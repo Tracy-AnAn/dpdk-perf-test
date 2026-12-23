@@ -158,6 +158,10 @@ def run_case(spec: CaseSpec, cfg: CaseConfig, gcfg: GlobalConfig,
             for line in group.testpmd_cmds:
                 dut_sess.cmd(line)
             dut_sess.cmd("set fwd %s" % spec.fwd_mode)
+            if spec.tx_side == "tester":
+                # rxonly/io must forward while the tester sends; testpmd
+                # starts stopped. txonly cases start/stop per size below.
+                dut_sess.cmd("start")
             if pktgen_sess is not None:
                 pktgen_sess.start()
                 # defensive: make sure every used port starts stopped
