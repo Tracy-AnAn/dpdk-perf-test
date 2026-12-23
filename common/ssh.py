@@ -19,6 +19,7 @@ class ShellChannel(object):
     """An invoked shell with prompt-based command/response round trips."""
 
     _POLL_INTERVAL = 0.05
+    _PROMPT_QUIET = 0.5  # console silence required after a prompt match
 
     def __init__(self, chan, prompt_regex: str, cmd_timeout: float = 120.0):
         self._chan = chan
@@ -29,15 +30,6 @@ class ShellChannel(object):
 
     def _text(self) -> str:
         return "".join(self._chunks)
-
-    def _at_prompt(self, start_len: int) -> bool:
-        """True when the buffer ends with a prompt that arrived after the
-        command we just sent (start_len guards against matching the previous
-        response's trailing prompt)."""
-        text = self._text()
-        fresh = text[start_len:]
-        match = re.search(self._prompt_re.pattern + r"[ \t\r\n]*\Z", fresh)
-        return match is not None
 
     def write(self, line: str, eol: str = "\n") -> None:
         """Write line without waiting for any prompt (blind mode)."""
@@ -64,6 +56,12 @@ class ShellChannel(object):
     def send(self, line: str, timeout: Optional[float] = None) -> str:
         """Write line + "\\n", read until the prompt reappears, return output.
 
+        A prompt anywhere in the fresh region completes the command once the
+        console stays quiet for _PROMPT_QUIET seconds: async driver messages
+        (link-status polls) can land after the prompt and must not stall the
+        round trip. Returns only this command's fresh output; the full
+        transcript stays in the buffer for log().
+
         Raises SshError (with the last 500 chars of output) when the prompt
         does not reappear within the timeout, or when the channel closes.
         """
@@ -71,6 +69,8 @@ class ShellChannel(object):
         self._chan.sendall(line + "\n")
         deadline = time.monotonic() + (
             self._cmd_timeout if timeout is None else float(timeout))
+        prompt_re = re.compile(self._prompt_re.pattern + r"[ \t\r\n]*")
+        prompt_seen_at: Optional[float] = None
         while True:
             got_bytes = False
             if self._chan.recv_ready():
@@ -78,15 +78,19 @@ class ShellChannel(object):
                 if data:
                     got_bytes = True
                     self._chunks.append(data.decode("utf-8", "replace"))
-            if self._chan.exit_status_ready() and not got_bytes:
-                raise SshError("shell channel closed while waiting for "
-                               "prompt; last output: %r" % self._text()[-500:])
-            if self._at_prompt(start_len):
+            now = time.monotonic()
+            if prompt_seen_at is None and prompt_re.search(
+                    self._text()[start_len:]):
+                prompt_seen_at = now
+            if prompt_seen_at is not None \
+                    and now - prompt_seen_at >= self._PROMPT_QUIET:
                 # Return only this command's fresh output; the full
                 # transcript stays in the buffer for log().
                 return self._text()[start_len:]
-            now = time.monotonic()
-            if now >= deadline and not got_bytes:
+            if self._chan.exit_status_ready() and not got_bytes:
+                raise SshError("shell channel closed while waiting for "
+                               "prompt; last output: %r" % self._text()[-500:])
+            if prompt_seen_at is None and now >= deadline and not got_bytes:
                 raise SshError(
                     "timed out after %.0fs waiting for prompt %r; last "
                     "output: %r" % (self._cmd_timeout if timeout is None
