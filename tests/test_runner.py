@@ -30,19 +30,29 @@ rx_missed_errors: 3
 PKTGEN_CMD = "./pktgen -l 1-3 -n 4 -- -P -m '[1:2].0, [2:3].1'"
 
 
-def _stats_block(port, n):
-    """One port-stats block whose counters grow with the sample index n."""
+def _stats_block(port, n, stats_mode):
+    """One port-stats block matching the counters a real run reports.
+
+    stats_mode "rx" (tester-side cases): rx counters grow per sample, tx
+    stays at zero. "tx" (txonly cases): the mirror image.
+    """
+    if stats_mode == "tx":
+        rx_pkts, rx_bytes, tx_pkts, tx_bytes = 0, 0, 1000 * n, 640 * n
+        rx_pps, tx_pps = 0, 100
+    else:
+        rx_pkts, rx_bytes, tx_pkts, tx_bytes = 1000 * n, 640 * n, 0, 0
+        rx_pps, tx_pps = 100, 0
     return (
         "###### NIC statistics for port %d ######\n"
         "RX-packets: %d          RX-missed: 0           RX-bytes:  %d\n"
         "RX-errors: 0            RX-nombuf: 0           TX-packets: %d\n"
-        "TX-errors: 0            TX-bytes:  0\n"
+        "TX-errors: 0            TX-bytes:  %d\n"
         "###### Throughput (since last show) ######\n"
-        "Rx-pps:      100\n"
+        "Rx-pps:      %d\n"
         "Rx-bps:      512000\n"
-        "Tx-pps:      0\n"
+        "Tx-pps:      %d\n"
         "Tx-bps:      0\n"
-        % (port, 1000 * n, 640 * n, 1000 * n))
+        % (port, rx_pkts, rx_bytes, tx_pkts, tx_bytes, rx_pps, tx_pps))
 
 
 class FakeCliSession(object):
@@ -54,6 +64,7 @@ class FakeCliSession(object):
 
     instances = []
     stats_ports = [0]
+    stats_mode = "rx"
 
     def __init__(self, ssh, launch_cmd, prompt, mode="shell"):
         self.launch_cmd = launch_cmd
@@ -71,7 +82,8 @@ class FakeCliSession(object):
         if self.prompt == "testpmd> ":
             if line == "show port stats all":
                 self._stats_calls += 1
-                return "".join(_stats_block(p, self._stats_calls)
+                return "".join(_stats_block(p, self._stats_calls,
+                                            FakeCliSession.stats_mode)
                                for p in FakeCliSession.stats_ports)
             if line == "show fwd stats all":
                 return FWD_TEXT
@@ -91,6 +103,7 @@ class RunCaseHarness(unittest.TestCase):
     def setUp(self):
         FakeCliSession.instances = []
         FakeCliSession.stats_ports = [0]
+        FakeCliSession.stats_mode = "rx"
         patcher = mock.patch("common.runner.CliSession", FakeCliSession)
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -245,10 +258,22 @@ class TestDutSideCase(RunCaseHarness):
 
     def setUp(self):
         super(TestDutSideCase, self).setUp()
+        FakeCliSession.stats_mode = "tx"
         self.spec = CaseSpec(id="case2", fwd_mode="txonly", tx_side="dut",
                              ports=1)
         self.result = self.run_case(self.spec,
                                     self.make_cfg(sizes=(64, 128)))
+
+    def test_rates_use_tx_counters(self):
+        # tx counters: 1000 -> 10000 over 90 s => 100 pps; rx stays at 0,
+        # so an rx-derived rate would be 0.0 and fail this assertion.
+        rate = self.result["groups"][0]["sizes"][0]["rate"]["0"]
+        self.assertAlmostEqual(rate["pps"], 100.0, places=6)
+        self.assertAlmostEqual(rate["mbps"], 0.000512, places=9)
+        self.assertAlmostEqual(rate["line_rate_pct"],
+                               100.0 * (64 + 20) * 8 / 25e9 * 100, places=9)
+        reported = self.result["groups"][0]["sizes"][0]["reported_pps"]
+        self.assertEqual(reported["0"], 100.0)
 
     def test_no_pktgen_session(self):
         self.assertEqual(len(self.pktgen_sessions), 0)

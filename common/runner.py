@@ -37,11 +37,15 @@ def _counter_delta(first: Dict[str, Any], last: Dict[str, Any],
 
 
 def _rates(samples: List[Dict[str, Any]], ports: List[int],
-           size: int) -> Dict[str, Dict[str, float]]:
+           size: int, tx_side: str) -> Dict[str, Dict[str, float]]:
     """pps/Mbit/s from first-vs-last sample counter deltas.
 
-    Divide-by-zero and non-monotonic counters yield 0.0.
+    txonly cases transmit, so their growth lives in tx_* counters; the
+    tester-side cases receive, so theirs live in rx_*. Divide-by-zero and
+    non-monotonic counters yield 0.0.
     """
+    pkt_key = "tx_packets" if tx_side == "dut" else "rx_packets"
+    byte_key = "tx_bytes" if tx_side == "dut" else "rx_bytes"
     first = samples[0]
     last = samples[-1]
     dt = last["t"] - first["t"]
@@ -53,10 +57,10 @@ def _rates(samples: List[Dict[str, Any]], ports: List[int],
         pps = 0.0
         mbps = 0.0
         if dt > 0:
-            d_pkts = _counter_delta(fstats, lstats, "rx_packets")
+            d_pkts = _counter_delta(fstats, lstats, pkt_key)
             if d_pkts is not None and d_pkts >= 0:
                 pps = d_pkts / dt
-            d_bytes = _counter_delta(fstats, lstats, "rx_bytes")
+            d_bytes = _counter_delta(fstats, lstats, byte_key)
             if d_bytes is not None and d_bytes >= 0:
                 mbps = d_bytes * 8 / dt / 1e6
         rates[key] = {"pps": pps, "mbps": mbps,
@@ -64,14 +68,14 @@ def _rates(samples: List[Dict[str, Any]], ports: List[int],
     return rates
 
 
-def _reported_pps(samples: List[Dict[str, Any]],
-                  ports: List[int]) -> Dict[str, Optional[float]]:
+def _reported_pps(samples: List[Dict[str, Any]], ports: List[int],
+                  tx_side: str) -> Dict[str, Optional[float]]:
     last = samples[-1]["ports"]
+    key = "tx_pps_reported" if tx_side == "dut" else "rx_pps_reported"
     out: Dict[str, Optional[float]] = {}
     for port in ports:
-        key = str(port)
-        value = last.get(key, {}).get("rx_pps_reported")
-        out[key] = float(value) if value is not None else None
+        value = last.get(str(port), {}).get(key)
+        out[str(port)] = float(value) if value is not None else None
     return out
 
 
@@ -263,8 +267,8 @@ def _run_one_size(spec: CaseSpec, dut_sess: Any, pktgen_sess: Any,
     return {
         "size": size,
         "samples": samples,
-        "rate": _rates(samples, ports, size),
-        "reported_pps": _reported_pps(samples, ports),
+        "rate": _rates(samples, ports, size, spec.tx_side),
+        "reported_pps": _reported_pps(samples, ports, spec.tx_side),
         "fwd_stats": fwd_stats,
         "xstats": xstats,
     }
