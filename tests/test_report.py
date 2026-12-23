@@ -74,7 +74,7 @@ class TestPanels(unittest.TestCase):
         self.run_dir = Path(self._tmp.name)
         write_case(self.run_dir, "case4", (64, 128, 256),
                    ports=("0", "1"))
-        self.case = collect(self.run_dir)[0]
+        self.case = collect([self.run_dir])[0]
 
     def tearDown(self):
         self._tmp.cleanup()
