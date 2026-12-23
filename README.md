@@ -91,7 +91,20 @@ python3 main.py --run --config config/global.yaml --result ./results
 
 ## 结果文件
 
-每次运行在 `--result` 目录下生成 `<case_id>/<时间戳>/`：
+结果根目录默认 `./result`，可用 `--result` 指定。每次运行在根目录下生成
+一个时间戳目录（年月日时分秒），同一次运行的所有 case 并列在其下：
+
+```
+result/
+└── 20261223-184549/        本次运行的时间戳
+    ├── case1/              每个 case 一个目录
+    │   ├── result.json
+    │   ├── summary.md
+    │   ├── stats_samples.log
+    │   ├── session_dut.log
+    │   └── session_tester.log
+    └── case2/
+```
 
 | 文件 | 内容 |
 | --- | --- |

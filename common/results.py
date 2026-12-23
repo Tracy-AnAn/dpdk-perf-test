@@ -1,18 +1,17 @@
 """Result artifacts: JSON, raw logs and a markdown summary per case run.
 
-Layout under the result root:
-    <root>/<case_id>/<YYYYmmdd-HHMMSS>/result.json
-                                       /summary.md
-                                       /stats_samples.log
-                                       /session_dut.log
-                                       /session_tester.log
+Layout under the result root (--result, default ./result):
+    <root>/<YYYYmmdd-HHMMSS>/result.json          (one dir per invocation)
+                              /<case_id>/summary.md
+                              /stats_samples.log
+                              /session_dut.log
+                              /session_tester.log
 """
 from __future__ import annotations
 
 import json
-import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List
 
 # 25GE line rate (see SRS topology).
 LINE_RATE_BPS = 25e9
@@ -27,43 +26,28 @@ def line_rate_pct(pps: float, packet_size: int) -> float:
 
 
 class ResultWriter(object):
-    """Write artifacts for one case run into a timestamped directory."""
+    """Write artifacts for one case run into its case directory."""
 
-    def __init__(self, root: Path):
-        self.root = Path(root)
-        self._dir: Optional[Path] = None
+    def __init__(self, dir_: Path):
+        self.dir_ = Path(dir_)
 
-    def case_dir(self, case_id: str) -> Path:
-        stamp = time.strftime("%Y%m%d-%H%M%S")
-        path = self.root / case_id / stamp
-        path.mkdir(parents=True, exist_ok=True)
-        self._dir = path
-        return path
+    def _target(self, name: str) -> Path:
+        return self.dir_ / name
 
-    def _target(self, name: str, dir_: Optional[Path]) -> Path:
-        base = Path(dir_) if dir_ is not None else self._dir
-        if base is None:
-            raise RuntimeError("no case directory created yet "
-                               "(call case_dir() or pass dir=)")
-        return base / name
-
-    def write_json(self, obj: Any, name: str,
-                   dir_: Optional[Path] = None) -> Path:
-        path = self._target(name, dir_)
+    def write_json(self, obj: Any, name: str) -> Path:
+        path = self._target(name)
         with open(path, "w", encoding="utf-8") as fh:
             json.dump(obj, fh, indent=2, ensure_ascii=False)
         return path
 
-    def write_text(self, text: str, name: str,
-                   dir_: Optional[Path] = None) -> Path:
-        path = self._target(name, dir_)
+    def write_text(self, text: str, name: str) -> Path:
+        path = self._target(name)
         with open(path, "w", encoding="utf-8") as fh:
             fh.write(text)
         return path
 
-    def append_text(self, text: str, name: str,
-                    dir_: Optional[Path] = None) -> Path:
-        path = self._target(name, dir_)
+    def append_text(self, text: str, name: str) -> Path:
+        path = self._target(name)
         with open(path, "a", encoding="utf-8") as fh:
             fh.write(text)
         return path

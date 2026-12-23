@@ -171,7 +171,7 @@ def run_case(spec: CaseSpec, cfg: CaseConfig, gcfg: GlobalConfig,
             for size in cfg.packet_sizes:
                 size_result = _run_one_size(
                     spec, dut_sess, pktgen_sess, ports, size, interval,
-                    writer, out_dir, gi, len(cfg.arg_groups), clock, sleep)
+                    writer, gi, len(cfg.arg_groups), clock, sleep)
                 group_result["sizes"].append(size_result)
                 rate = size_result["rate"]
                 for port in ports:
@@ -187,13 +187,21 @@ def run_case(spec: CaseSpec, cfg: CaseConfig, gcfg: GlobalConfig,
                 tester_transcripts.append(pktgen_sess.transcript())
             dut_sess.quit()
             dut_transcripts.append(dut_sess.transcript())
+            # Best effort: a quit racing console output can leave the app
+            # alive and holding the NIC ports, which blocks every later
+            # run. Kill any leftovers; "; true" absorbs pkill's exit 1
+            # when nothing matched.
+            for ssh, proc in ((tester_ssh, "pktgen"),
+                              (dut_ssh, testpmd_bin.rsplit("/", 1)[-1])):
+                try:
+                    ssh.exec("pkill -x %s; true" % proc, timeout=10)
+                except Exception:
+                    pass
 
         result["groups"].append(group_result)
-        writer.write_json(result, "result.json", dir_=out_dir)
-        writer.write_text("\n".join(dut_transcripts), "session_dut.log",
-                          dir_=out_dir)
-        writer.write_text("\n".join(tester_transcripts), "session_tester.log",
-                          dir_=out_dir)
+        writer.write_json(result, "result.json")
+        writer.write_text("\n".join(dut_transcripts), "session_dut.log")
+        writer.write_text("\n".join(tester_transcripts), "session_tester.log")
         writer.write_summary(spec.id, cfg.description, summary_rows,
                              out_dir / "summary.md")
     return result
@@ -201,13 +209,13 @@ def run_case(spec: CaseSpec, cfg: CaseConfig, gcfg: GlobalConfig,
 
 def _run_one_size(spec: CaseSpec, dut_sess: Any, pktgen_sess: Any,
                   ports: List[int], size: int, interval: float,
-                  writer: ResultWriter, out_dir: Path, gi: int,
+                  writer: ResultWriter, gi: int,
                   n_groups: int, clock: Callable[[], float],
                   sleep: Callable[[float], None]) -> Dict[str, Any]:
     """One (group, packet size) iteration: clear, run traffic, sample, stop."""
     if spec.tx_side == "dut":
         dut_sess.cmd("clear port stats all")
-        dut_sess.cmd("clear fwdstats all")
+        dut_sess.cmd("clear fwd stats all")
         dut_sess.cmd("set txpkts %d" % (size - CRC_LEN))
         dut_sess.cmd("start")
     else:
@@ -222,7 +230,7 @@ def _run_one_size(spec: CaseSpec, dut_sess: Any, pktgen_sess: Any,
         for port in ports:
             pktgen_sess.cmd("stop %d" % port)
         dut_sess.cmd("clear port stats all")
-        dut_sess.cmd("clear fwdstats all")
+        dut_sess.cmd("clear fwd stats all")
         for port in ports:
             pktgen_sess.cmd("start %d" % port)
 
@@ -240,7 +248,7 @@ def _run_one_size(spec: CaseSpec, dut_sess: Any, pktgen_sess: Any,
         writer.append_text(
             "# case=%s group=%d/%d size=%d sample=%d/%d t=%.3f\n%s\n"
             % (spec.id, gi + 1, n_groups, size, k + 1, SAMPLE_COUNT, t, out),
-            "stats_samples.log", dir_=out_dir)
+            "stats_samples.log")
         if k < SAMPLE_COUNT - 1:
             sleep(interval)
 

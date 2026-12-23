@@ -9,12 +9,12 @@ from __future__ import annotations
 
 import argparse
 import sys
+import time
 from pathlib import Path
 
 from cases import register_all
 from common.config import ConfigError, load_case, load_global
 from common.registry import all_cases, get_case
-from common.results import ResultWriter
 
 CASES_DIR = Path("config/cases")
 
@@ -68,7 +68,8 @@ def cmd_run(ids, result_root: str, config_path: str) -> int:
     dut = SshClient(gcfg.dut.ip, gcfg.dut.username, gcfg.dut.password)
     tester = SshClient(gcfg.tester.ip, gcfg.tester.username,
                        gcfg.tester.password)
-    writer = ResultWriter(result_root)
+    # one timestamped directory per invocation; cases live beside each other
+    run_dir = Path(result_root) / time.strftime("%Y%m%d-%H%M%S")
     statuses = []
     exit_code = 0
     try:
@@ -87,11 +88,13 @@ def cmd_run(ids, result_root: str, config_path: str) -> int:
             print("ERROR: cannot connect to tester: %s" % exc)
             return 1
 
+        run_dir.mkdir(parents=True, exist_ok=True)
         for case_id in selected:
             spec = get_case(case_id)
             try:
                 cfg = _load_case_cfg(case_id)
-                out_dir = writer.case_dir(case_id)
+                out_dir = run_dir / case_id
+                out_dir.mkdir(parents=True, exist_ok=True)
                 run_case(spec, cfg, gcfg, dut, tester, out_dir)
             except Exception as exc:
                 print("ERROR: case %s failed: %s" % (case_id, exc),
@@ -107,7 +110,7 @@ def cmd_run(ids, result_root: str, config_path: str) -> int:
 
     print("")
     print("==== run summary ====")
-    print("result root: %s" % Path(result_root).resolve())
+    print("results: %s" % run_dir.resolve())
     for case_id, status in statuses:
         print("  %s: %s" % (case_id, status))
     if not statuses:
@@ -124,8 +127,9 @@ def main(argv=None) -> int:
                        help="list all supported cases")
     group.add_argument("--run", nargs="*", metavar="ID",
                        help="run cases by id (no id = all cases)")
-    parser.add_argument("--result", default=".", metavar="PATH",
-                        help="result output root (default: current dir)")
+    parser.add_argument("--result", default="result", metavar="PATH",
+                        help="result output root (default: ./result); "
+                             "results go to <root>/<timestamp>/<case>/")
     parser.add_argument("--config", default="config/global.yaml",
                         metavar="PATH", help="global config file path")
     args = parser.parse_args(argv)

@@ -36,49 +36,39 @@ class TestResultWriter(unittest.TestCase):
 
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
-        self.root = Path(self._tmp.name)
+        self.case_dir = Path(self._tmp.name) / "20261223-184549" / "case1"
+        self.case_dir.mkdir(parents=True)
+        self.writer = ResultWriter(self.case_dir)
 
     def tearDown(self):
         self._tmp.cleanup()
 
-    def test_case_dir_layout(self):
-        writer = ResultWriter(self.root)
-        case_dir = writer.case_dir("case1")
-        self.assertTrue(case_dir.is_dir())
-        self.assertEqual(case_dir.parent, self.root / "case1")
-        stamp = case_dir.name
-        self.assertEqual(len(stamp), 15)
-        self.assertEqual(stamp[8], "-")
-        self.assertTrue(stamp.replace("-", "").isdigit())
-
     def test_write_json_and_text(self):
-        writer = ResultWriter(self.root)
-        case_dir = writer.case_dir("case2")
-        writer.write_json({"a": 1}, "result.json")
-        writer.write_text("hello", "session_dut.log")
-        self.assertTrue((case_dir / "result.json").is_file())
-        self.assertIn('"a": 1', (case_dir / "result.json").read_text())
-        self.assertEqual((case_dir / "session_dut.log").read_text(), "hello")
+        self.writer.write_json({"a": 1}, "result.json")
+        self.writer.write_text("hello", "session_dut.log")
+        self.assertTrue((self.case_dir / "result.json").is_file())
+        self.assertIn('"a": 1', (self.case_dir / "result.json").read_text())
+        self.assertEqual((self.case_dir / "session_dut.log").read_text(),
+                         "hello")
+
+    def test_append_text_accumulates(self):
+        self.writer.append_text("one\n", "stats_samples.log")
+        self.writer.append_text("two\n", "stats_samples.log")
+        self.assertEqual((self.case_dir / "stats_samples.log").read_text(),
+                         "one\ntwo\n")
 
     def test_write_summary_contains_rows_and_math(self):
-        writer = ResultWriter(self.root)
-        case_dir = writer.case_dir("case3")
-        path = writer.write_summary(
+        path = self.writer.write_summary(
             "case3", "单口io性能测试",
             [{"group": 1, "size": 64, "port": 0, "pps": 1488095.0,
               "mbps": 761.184128}],
-            case_dir / "summary.md")
+            self.case_dir / "summary.md")
         text = path.read_text(encoding="utf-8")
         self.assertIn("单口io性能测试", text)
         self.assertIn("| 1 | 64 | 0 | 1488095.00 | 761.184 |", text)
         # line_rate_pct(1488095, 64) = 1488095*84*8/25e9*100 = 3.99999936
         self.assertIn("4.0000", text)
         self.assertIn("25 Gbit/s", text)
-
-    def test_write_without_case_dir_raises(self):
-        writer = ResultWriter(self.root)
-        with self.assertRaises(RuntimeError):
-            writer.write_json({}, "result.json")
 
 
 if __name__ == "__main__":

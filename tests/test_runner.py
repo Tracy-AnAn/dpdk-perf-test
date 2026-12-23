@@ -168,7 +168,7 @@ class TestTesterSideCase(RunCaseHarness):
             "set fwd rxonly",
             "start",
             "clear port stats all",
-            "clear fwdstats all",
+            "clear fwd stats all",
         ] + ["show port stats all"] * 10 + [
             "show fwd stats all",
             "show port xstats all",
@@ -194,8 +194,8 @@ class TestTesterSideCase(RunCaseHarness):
         pkt = self.pktgen_sessions[0].commands
         dut = self.dut_sessions[0].commands
         self.assertLess(dut.index("clear port stats all"),
-                        dut.index("clear fwdstats all"))
-        self.assertLess(dut.index("clear fwdstats all"),
+                        dut.index("clear fwd stats all"))
+        self.assertLess(dut.index("clear fwd stats all"),
                         dut.index("show port stats all"))
         # traffic stops before it starts, and stops again after sampling
         self.assertLess(pkt.index("stop 0"), pkt.index("start 0"))
@@ -261,7 +261,7 @@ class TestDutSideCase(RunCaseHarness):
             clear = cmds.index("clear port stats all")
             window = [cmds[i] for i in range(clear, clear + 4)]
             self.assertEqual(window, ["clear port stats all",
-                                      "clear fwdstats all",
+                                      "clear fwd stats all",
                                       "set txpkts %d" % txpkts, "start"])
             cmds = cmds[clear + 4:]
             self.assertEqual(cmds[:10], ["show port stats all"] * 10)
