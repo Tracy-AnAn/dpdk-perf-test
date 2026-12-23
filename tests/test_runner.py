@@ -1,0 +1,357 @@
+from __future__ import annotations
+
+import contextlib
+import io
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from common.config import ArgGroup, CaseConfig, DutConfig, GlobalConfig, \
+    TesterConfig
+from common.registry import CaseSpec
+from common.runner import run_case
+
+# Canned DPDK-format outputs the fake DUT returns.
+FWD_TEXT = """
+  ---------------------- Forward statistics for port 0 ----------------------
+  RX-packets: 1250000      RX-dropped: 0           RX-total: 1250000
+  TX-packets: 1249990      TX-dropped: 10          TX-total: 1250000
+  ----------------------------------------------------------------------------
+"""
+
+XSTATS_TEXT = """
+###### NIC extended statistics for port 0 ######
+rx_good_packets: 1250000
+tx_good_packets: 1249990
+rx_missed_errors: 3
+"""
+
+PKTGEN_CMD = "./pktgen -l 1-3 -n 4 -- -P -m '[1:2].0, [2:3].1'"
+
+
+def _stats_block(port, n):
+    """One port-stats block whose counters grow with the sample index n."""
+    return (
+        "###### NIC statistics for port %d ######\n"
+        "RX-packets: %d          RX-missed: 0           RX-bytes:  %d\n"
+        "RX-errors: 0            RX-nombuf: 0           TX-packets: %d\n"
+        "TX-errors: 0            TX-bytes:  0\n"
+        "###### Throughput (since last show) ######\n"
+        "Rx-pps:      100\n"
+        "Rx-bps:      512000\n"
+        "Tx-pps:      0\n"
+        "Tx-bps:      0\n"
+        % (port, 1000 * n, 640 * n, 1000 * n))
+
+
+class FakeCliSession(object):
+    """In-memory CliSession standing in for the SSH-launched consoles.
+
+    `show port stats all` returns counters that grow linearly with the call
+    index, so first-vs-last deltas are deterministic under a fake clock.
+    """
+
+    instances = []
+    stats_ports = [0]
+
+    def __init__(self, ssh, launch_cmd, prompt):
+        self.launch_cmd = launch_cmd
+        self.prompt = prompt
+        self.commands = []
+        self._stats_calls = 0
+        FakeCliSession.instances.append(self)
+
+    def start(self):
+        return self
+
+    def cmd(self, line):
+        self.commands.append(line)
+        if self.prompt == "testpmd> ":
+            if line == "show port stats all":
+                self._stats_calls += 1
+                return "".join(_stats_block(p, self._stats_calls)
+                               for p in FakeCliSession.stats_ports)
+            if line == "show fwd stats all":
+                return FWD_TEXT
+            if line == "show port xstats all":
+                return XSTATS_TEXT
+        return ""
+
+    def quit(self, line="quit"):
+        self.commands.append(line)
+
+    def transcript(self):
+        return "transcript of %s session\n" % self.prompt
+
+
+class RunCaseHarness(unittest.TestCase):
+
+    def setUp(self):
+        FakeCliSession.instances = []
+        FakeCliSession.stats_ports = [0]
+        patcher = mock.patch("common.runner.CliSession", FakeCliSession)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        redirect = contextlib.redirect_stdout(io.StringIO())
+        redirect.__enter__()
+        self.addCleanup(redirect.__exit__, None, None, None)
+        self.gcfg = GlobalConfig(
+            dut=DutConfig(ip="dut-ip", username="root",
+                          pcie_addrs=["0000:05:00.0", "0000:06:00.0"]),
+            tester=TesterConfig(ip="tester-ip", username="root",
+                                pktgen_cmd=PKTGEN_CMD))
+        self.dut_ssh = object()
+        self.tester_ssh = object()
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.out_dir = Path(self._tmp.name)
+
+    def make_cfg(self, eal="-l 2-3 -n 4 -a 0000:05:00.0", sizes=(64,),
+                 cmds=(), duration=100, nargs=1):
+        return CaseConfig(
+            description="fake case",
+            arg_groups=[ArgGroup(eal_args=eal, testpmd_args="-i",
+                                 testpmd_cmds=list(cmds))
+                        for _ in range(nargs)],
+            duration_sec=float(duration), packet_sizes=list(sizes))
+
+    def make_clock(self, step=10.0):
+        state = {"k": 0}
+
+        def clock():
+            value = 100.0 + step * state["k"]
+            state["k"] += 1
+            return value
+        return clock
+
+    def run_case(self, spec, cfg):
+        return run_case(spec, cfg, self.gcfg, self.dut_ssh, self.tester_ssh,
+                        self.out_dir, clock=self.make_clock(),
+                        sleep=lambda _s: None)
+
+    @property
+    def dut_sessions(self):
+        return [f for f in FakeCliSession.instances
+                if f.prompt == "testpmd> "]
+
+    @property
+    def pktgen_sessions(self):
+        return [f for f in FakeCliSession.instances
+                if f.prompt == "pktgen> "]
+
+
+class TestTesterSideCase(RunCaseHarness):
+
+    def setUp(self):
+        super(TestTesterSideCase, self).setUp()
+        self.spec = CaseSpec(id="case1", fwd_mode="rxonly", tx_side="tester",
+                             ports=1)
+        self.result = self.run_case(self.spec, self.make_cfg())
+
+    def test_two_sessions_created(self):
+        self.assertEqual(len(self.dut_sessions), 1)
+        self.assertEqual(len(self.pktgen_sessions), 1)
+
+    def test_launch_commands(self):
+        self.assertEqual(
+            self.dut_sessions[0].launch_cmd,
+            "dpdk-testpmd -l 2-3 -n 4 -a 0000:05:00.0 -i")
+        self.assertEqual(self.pktgen_sessions[0].launch_cmd, PKTGEN_CMD)
+
+    def test_dut_command_stream(self):
+        self.assertEqual(self.dut_sessions[0].commands, [
+            "set fwd rxonly",
+            "clear port stats all",
+            "clear fwdstats all",
+        ] + ["show port stats all"] * 10 + [
+            "show fwd stats all",
+            "show port xstats all",
+            "quit",
+        ])
+
+    def test_pktgen_command_stream(self):
+        self.assertEqual(self.pktgen_sessions[0].commands, [
+            "stp",
+            "range 0 size start 64",
+            "range 0 size min 64",
+            "range 0 size max 64",
+            "range 0 size increment 0",
+            "set 0 size 64",
+            "enable 0 range",
+            "stp",
+            "str",
+            "stp",
+            "quit",
+        ])
+
+    def test_clear_precedes_traffic_start(self):
+        pkt = self.pktgen_sessions[0].commands
+        dut = self.dut_sessions[0].commands
+        self.assertLess(dut.index("clear port stats all"),
+                        dut.index("clear fwdstats all"))
+        self.assertLess(dut.index("clear fwdstats all"),
+                        dut.index("show port stats all"))
+        self.assertLess(pkt.index("stp"), pkt.index("str"))
+
+    def test_ten_samples_recorded(self):
+        size_result = self.result["groups"][0]["sizes"][0]
+        self.assertEqual(len(size_result["samples"]), 10)
+        self.assertEqual(size_result["samples"][0]["t"], 100.0)
+        self.assertEqual(size_result["samples"][9]["t"], 190.0)
+
+    def test_rates_from_counter_deltas(self):
+        # counters: rx_packets 1000 -> 10000 over 90 s => 100 pps
+        #           rx_bytes    640 ->  6400 over 90 s => 0.000512 Mbit/s
+        rate = self.result["groups"][0]["sizes"][0]["rate"]["0"]
+        self.assertAlmostEqual(rate["pps"], 100.0, places=6)
+        self.assertAlmostEqual(rate["mbps"], 0.000512, places=9)
+        self.assertAlmostEqual(rate["line_rate_pct"],
+                               100.0 * (64 + 20) * 8 / 25e9 * 100, places=9)
+
+    def test_reported_pps_kept(self):
+        reported = self.result["groups"][0]["sizes"][0]["reported_pps"]
+        self.assertEqual(reported["0"], 100.0)
+
+    def test_fwd_and_xstats_kept(self):
+        size_result = self.result["groups"][0]["sizes"][0]
+        self.assertEqual(size_result["fwd_stats"][0]["rx_packets"], 1250000)
+        self.assertEqual(size_result["fwd_stats"][0]["tx_dropped"], 10)
+        self.assertEqual(size_result["xstats"][0]["rx_good_packets"],
+                         1250000)
+
+    def test_result_files_written(self):
+        self.assertTrue((self.out_dir / "result.json").is_file())
+        self.assertTrue((self.out_dir / "stats_samples.log").is_file())
+        self.assertIn("size=64 sample=10/10",
+                      (self.out_dir / "stats_samples.log").read_text())
+        summary = (self.out_dir / "summary.md").read_text(encoding="utf-8")
+        self.assertIn("100.00", summary)
+        self.assertIn("| 1 | 64 | 0 |", summary)
+        for name in ("session_dut.log", "session_tester.log"):
+            self.assertTrue((self.out_dir / name).stat().st_size > 0)
+
+
+class TestDutSideCase(RunCaseHarness):
+
+    def setUp(self):
+        super(TestDutSideCase, self).setUp()
+        self.spec = CaseSpec(id="case2", fwd_mode="txonly", tx_side="dut",
+                             ports=1)
+        self.result = self.run_case(self.spec,
+                                    self.make_cfg(sizes=(64, 128)))
+
+    def test_no_pktgen_session(self):
+        self.assertEqual(len(self.pktgen_sessions), 0)
+        self.assertEqual(len(self.dut_sessions), 1)
+
+    def test_txpkts_and_start_stop_per_size(self):
+        cmds = self.dut_sessions[0].commands
+        self.assertEqual(cmds[0], "set fwd txonly")
+        for size, txpkts in ((64, 60), (128, 124)):
+            clear = cmds.index("clear port stats all")
+            window = [cmds[i] for i in range(clear, clear + 4)]
+            self.assertEqual(window, ["clear port stats all",
+                                      "clear fwdstats all",
+                                      "set txpkts %d" % txpkts, "start"])
+            cmds = cmds[clear + 4:]
+            self.assertEqual(cmds[:10], ["show port stats all"] * 10)
+            self.assertEqual(cmds[10], "stop")
+            cmds = cmds[11:]
+            self.assertEqual(cmds[:2], ["show fwd stats all",
+                                        "show port xstats all"])
+            cmds = cmds[2:]
+        self.assertEqual(cmds, ["quit"])
+
+    def test_two_sizes_in_result(self):
+        self.assertEqual([s["size"] for s in
+                          self.result["groups"][0]["sizes"]], [64, 128])
+
+
+class TestDualPortCase(RunCaseHarness):
+
+    def test_both_pktgen_ports_configured(self):
+        FakeCliSession.stats_ports = [0, 1]
+        spec = CaseSpec(id="case6", fwd_mode="io", tx_side="tester", ports=2)
+        result = self.run_case(
+            spec, self.make_cfg(eal="-l 2-3 -n 4 -a 0000:05:00.0 "
+                               "-a 0000:06:00.0"))
+        self.assertEqual(self.pktgen_sessions[0].commands, [
+            "stp",
+            "range 0 size start 64",
+            "range 0 size min 64",
+            "range 0 size max 64",
+            "range 0 size increment 0",
+            "set 0 size 64",
+            "enable 0 range",
+            "range 1 size start 64",
+            "range 1 size min 64",
+            "range 1 size max 64",
+            "range 1 size increment 0",
+            "set 1 size 64",
+            "enable 1 range",
+            "stp",
+            "str",
+            "stp",
+            "quit",
+        ])
+        self.assertEqual(result["groups"][0]["ports"], [0, 1])
+        rate = result["groups"][0]["sizes"][0]["rate"]
+        self.assertAlmostEqual(rate["0"]["pps"], 100.0, places=6)
+        self.assertAlmostEqual(rate["1"]["pps"], 100.0, places=6)
+
+
+class TestMultipleArgGroups(RunCaseHarness):
+
+    def test_groups_iterated_and_result_accumulates(self):
+        spec = CaseSpec(id="case4", fwd_mode="rxonly", tx_side="tester",
+                        ports=1)
+        cfg = self.make_cfg(nargs=2)
+        cfg.arg_groups[1].testpmd_args = "-i --txd=2048"
+        result = self.run_case(spec, cfg)
+        self.assertEqual(len(result["groups"]), 2)
+        self.assertEqual(len(self.dut_sessions), 2)
+        self.assertEqual(len(self.pktgen_sessions), 2)
+        self.assertEqual(self.dut_sessions[1].launch_cmd,
+                         "dpdk-testpmd -l 2-3 -n 4 -a 0000:05:00.0 "
+                         "-i --txd=2048")
+        import json
+        saved = json.loads((self.out_dir / "result.json").read_text())
+        self.assertEqual(len(saved["groups"]), 2)
+
+    def test_testpmd_cmds_run_before_fwd_mode(self):
+        spec = CaseSpec(id="case3", fwd_mode="io", tx_side="tester", ports=1)
+        self.run_case(spec, self.make_cfg(cmds=("set nbcores 2",)))
+        cmds = self.dut_sessions[0].commands
+        self.assertEqual(cmds[0], "set nbcores 2")
+        self.assertEqual(cmds[1], "set fwd io")
+
+
+class TestValidationGate(RunCaseHarness):
+
+    def test_port_count_mismatch_raises_naming_case_and_group(self):
+        spec = CaseSpec(id="caseX", fwd_mode="io", tx_side="tester", ports=1)
+        with self.assertRaises(ValueError) as ctx:
+            self.run_case(spec, self.make_cfg(
+                eal="-l 2-3 -n 4 -a 0000:05:00.0 -a 0000:06:00.0"))
+        message = str(ctx.exception)
+        self.assertIn("caseX", message)
+        self.assertIn("group 0", message)
+
+    def test_tx_size_below_floor_raises_naming_case_and_size(self):
+        spec = CaseSpec(id="caseY", fwd_mode="txonly", tx_side="dut", ports=1)
+        with self.assertRaises(ValueError) as ctx:
+            self.run_case(spec, self.make_cfg(sizes=(64, 40)))
+        message = str(ctx.exception)
+        self.assertIn("caseY", message)
+        self.assertIn("40", message)
+
+    def test_nothing_launched_after_gate_failure(self):
+        spec = CaseSpec(id="caseY", fwd_mode="txonly", tx_side="dut", ports=1)
+        with self.assertRaises(ValueError):
+            self.run_case(spec, self.make_cfg(sizes=(40,)))
+        self.assertEqual(FakeCliSession.instances, [])
+
+
+if __name__ == "__main__":
+    unittest.main()

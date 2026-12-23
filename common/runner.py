@@ -1,0 +1,242 @@
+"""Case orchestration: drive testpmd on the DUT and pktgen on the tester,
+sample counters, compute rates, write result artifacts.
+
+run_case is the single entry point used by main.py and by the tests (which
+inject a fake clock/sleep and stub CliSession).
+"""
+from __future__ import annotations
+
+import datetime
+import time
+from pathlib import Path
+from typing import Any, Callable, Dict, List, Optional
+
+from common.cli_session import CliSession
+from common.config import CaseConfig, GlobalConfig
+from common.parser import parse_port_stats, parse_fwd_stats, parse_xstats
+from common.ports import resolve_ports
+from common.registry import CaseSpec
+from common.results import ResultWriter, line_rate_pct
+
+SAMPLE_COUNT = 10
+TESTPMD_PROMPT = "testpmd> "
+PKTGEN_PROMPT = "pktgen> "
+# testpmd "set txpkts" lengths exclude the 4B Ethernet CRC, while
+# packet_sizes are on-wire frame lengths including it (see README).
+CRC_LEN = 4
+TX_SIZE_FLOOR = 42 + CRC_LEN  # smallest txonly frame: 42B headers + CRC
+
+
+def _counter_delta(first: Dict[str, Any], last: Dict[str, Any],
+                   key: str) -> Optional[int]:
+    if key not in first or key not in last:
+        return None
+    return last[key] - first[key]
+
+
+def _rates(samples: List[Dict[str, Any]], ports: List[int],
+           size: int) -> Dict[str, Dict[str, float]]:
+    """pps/Mbit/s from first-vs-last sample counter deltas.
+
+    Divide-by-zero and non-monotonic counters yield 0.0.
+    """
+    first = samples[0]
+    last = samples[-1]
+    dt = last["t"] - first["t"]
+    rates: Dict[str, Dict[str, float]] = {}
+    for port in ports:
+        key = str(port)
+        fstats = first["ports"].get(key, {})
+        lstats = last["ports"].get(key, {})
+        pps = 0.0
+        mbps = 0.0
+        if dt > 0:
+            d_pkts = _counter_delta(fstats, lstats, "rx_packets")
+            if d_pkts is not None and d_pkts >= 0:
+                pps = d_pkts / dt
+            d_bytes = _counter_delta(fstats, lstats, "rx_bytes")
+            if d_bytes is not None and d_bytes >= 0:
+                mbps = d_bytes * 8 / dt / 1e6
+        rates[key] = {"pps": pps, "mbps": mbps,
+                      "line_rate_pct": line_rate_pct(pps, size)}
+    return rates
+
+
+def _reported_pps(samples: List[Dict[str, Any]],
+                  ports: List[int]) -> Dict[str, Optional[float]]:
+    last = samples[-1]["ports"]
+    out: Dict[str, Optional[float]] = {}
+    for port in ports:
+        key = str(port)
+        value = last.get(key, {}).get("rx_pps_reported")
+        out[key] = float(value) if value is not None else None
+    return out
+
+
+def _validate(spec: CaseSpec, cfg: CaseConfig,
+              gcfg: GlobalConfig) -> List[List[int]]:
+    """Reject configs this case cannot run, before any session is launched.
+
+    Raises ValueError naming the case id and the offending arg group or
+    packet size. Returns the pcie_addrs indices each arg group uses.
+    """
+    group_ports: List[List[int]] = []
+    for idx, group in enumerate(cfg.arg_groups):
+        ports = resolve_ports(group.eal_args, gcfg.dut.pcie_addrs)
+        if len(ports) != spec.ports:
+            raise ValueError(
+                "case %s arg group %d: eal_args uses %d port(s) %s but the "
+                "case needs exactly %d" % (spec.id, idx, len(ports), ports,
+                                           spec.ports))
+        group_ports.append(ports)
+    if spec.tx_side == "dut":
+        for size in cfg.packet_sizes:
+            if size < TX_SIZE_FLOOR:
+                raise ValueError(
+                    "case %s: packet size %d is below the %d-byte txonly "
+                    "floor (42B headers + 4B CRC)" % (spec.id, size,
+                                                      TX_SIZE_FLOOR))
+    return group_ports
+
+
+def run_case(spec: CaseSpec, cfg: CaseConfig, gcfg: GlobalConfig,
+             dut_ssh: Any, tester_ssh: Any, out_dir: Path,
+             clock: Callable[[], float] = time.monotonic,
+             sleep: Callable[[float], None] = time.sleep) -> Dict[str, Any]:
+    """Run one case and write artifacts into out_dir. Returns the result dict.
+
+    Raises ValueError from _validate (unknown ports, tx floor).
+    Transport errors propagate as SshError after session cleanup.
+    """
+    out_dir = Path(out_dir)
+    writer = ResultWriter(out_dir)
+
+    group_ports = _validate(spec, cfg, gcfg)
+
+    result: Dict[str, Any] = {
+        "case": spec.id,
+        "description": cfg.description,
+        "started": datetime.datetime.now().isoformat(),
+        "groups": [],
+    }
+    summary_rows: List[Dict[str, Any]] = []
+    dut_transcripts: List[str] = []
+    tester_transcripts: List[str] = []
+    interval = cfg.duration_sec / SAMPLE_COUNT
+    testpmd_bin = gcfg.dut.testpmd_path or "dpdk-testpmd"
+
+    for gi, group in enumerate(cfg.arg_groups):
+        ports = group_ports[gi]
+        launch = " ".join(part for part in
+                          (testpmd_bin, group.eal_args, group.testpmd_args)
+                          if part)
+        print("[%s] group %d/%d: %s" % (spec.id, gi + 1,
+                                       len(cfg.arg_groups), launch))
+        dut_sess = CliSession(dut_ssh, launch, TESTPMD_PROMPT)
+        pktgen_sess = None
+        if spec.tx_side == "tester":
+            pktgen_sess = CliSession(tester_ssh, gcfg.tester.pktgen_cmd,
+                                     PKTGEN_PROMPT)
+        group_result: Dict[str, Any] = {
+            "eal_args": group.eal_args,
+            "testpmd_args": group.testpmd_args,
+            "ports": ports,
+            "sizes": [],
+        }
+        try:
+            dut_sess.start()
+            for line in group.testpmd_cmds:
+                dut_sess.cmd(line)
+            dut_sess.cmd("set fwd %s" % spec.fwd_mode)
+            if pktgen_sess is not None:
+                pktgen_sess.start()
+                pktgen_sess.cmd("stp")
+
+            for size in cfg.packet_sizes:
+                size_result = _run_one_size(
+                    spec, dut_sess, pktgen_sess, ports, size, interval,
+                    writer, out_dir, gi, len(cfg.arg_groups), clock, sleep)
+                group_result["sizes"].append(size_result)
+                rate = size_result["rate"]
+                for port in ports:
+                    key = str(port)
+                    summary_rows.append({
+                        "group": gi + 1, "size": size, "port": port,
+                        "pps": rate[key]["pps"],
+                        "mbps": rate[key]["mbps"],
+                    })
+        finally:
+            if pktgen_sess is not None:
+                pktgen_sess.quit()
+                tester_transcripts.append(pktgen_sess.transcript())
+            dut_sess.quit()
+            dut_transcripts.append(dut_sess.transcript())
+
+        result["groups"].append(group_result)
+        writer.write_json(result, "result.json", dir_=out_dir)
+        writer.write_text("\n".join(dut_transcripts), "session_dut.log",
+                          dir_=out_dir)
+        writer.write_text("\n".join(tester_transcripts), "session_tester.log",
+                          dir_=out_dir)
+        writer.write_summary(spec.id, cfg.description, summary_rows,
+                             out_dir / "summary.md")
+    return result
+
+
+def _run_one_size(spec: CaseSpec, dut_sess: Any, pktgen_sess: Any,
+                  ports: List[int], size: int, interval: float,
+                  writer: ResultWriter, out_dir: Path, gi: int,
+                  n_groups: int, clock: Callable[[], float],
+                  sleep: Callable[[float], None]) -> Dict[str, Any]:
+    """One (group, packet size) iteration: clear, run traffic, sample, stop."""
+    if spec.tx_side == "dut":
+        dut_sess.cmd("clear port stats all")
+        dut_sess.cmd("clear fwdstats all")
+        dut_sess.cmd("set txpkts %d" % (size - CRC_LEN))
+        dut_sess.cmd("start")
+    else:
+        for port in ports:
+            pktgen_sess.cmd("range %d size start %d" % (port, size))
+            pktgen_sess.cmd("range %d size min %d" % (port, size))
+            pktgen_sess.cmd("range %d size max %d" % (port, size))
+            pktgen_sess.cmd("range %d size increment 0" % port)
+            pktgen_sess.cmd("set %d size %d" % (port, size))
+            pktgen_sess.cmd("enable %d range" % port)
+        pktgen_sess.cmd("stp")
+        dut_sess.cmd("clear port stats all")
+        dut_sess.cmd("clear fwdstats all")
+        pktgen_sess.cmd("str")
+
+    samples: List[Dict[str, Any]] = []
+    for k in range(SAMPLE_COUNT):
+        print("[%s] group %d/%d size=%d sample %d/%d"
+              % (spec.id, gi + 1, n_groups, size, k + 1, SAMPLE_COUNT))
+        t = clock()
+        out = dut_sess.cmd("show port stats all")
+        stats = parse_port_stats(out)
+        samples.append({
+            "t": t,
+            "ports": {str(port): stats[port] for port in stats},
+        })
+        writer.append_text(
+            "# case=%s group=%d/%d size=%d sample=%d/%d t=%.3f\n%s\n"
+            % (spec.id, gi + 1, n_groups, size, k + 1, SAMPLE_COUNT, t, out),
+            "stats_samples.log", dir_=out_dir)
+        if k < SAMPLE_COUNT - 1:
+            sleep(interval)
+
+    if spec.tx_side == "dut":
+        dut_sess.cmd("stop")
+    else:
+        pktgen_sess.cmd("stp")
+
+    fwd_stats = parse_fwd_stats(dut_sess.cmd("show fwd stats all"))
+    xstats = parse_xstats(dut_sess.cmd("show port xstats all"))
+    return {
+        "size": size,
+        "samples": samples,
+        "rate": _rates(samples, ports, size),
+        "reported_pps": _reported_pps(samples, ports),
+        "fwd_stats": fwd_stats,
+        "xstats": xstats,
+    }
