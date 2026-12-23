@@ -78,6 +78,12 @@ python3 main.py --run --config config/global.yaml --result ./results
 `pktgen_cmd` 的启动方式不受限制（pktgen 的 `-f <脚本>` 即使在启动时
 自动开始发包，也不会影响统计基线）。
 
+稳定期约定：每个包长开始正式采样前有 **30 秒稳定期**（引擎爬坡到
+稳态），期间执行 5 次 `show port stats all` 仅作观察，不计入速率
+计算；稳定期后按 `duration_sec` 正式采样 10 次，速率取自正式采样。
+每个包长总耗时约 30 秒 + `duration_sec`。稳定期数据保存在
+result.json 的 `settle_samples`，可用于查看爬坡过程。
+
 ## 内置 case
 
 | id | 描述 | fwd 模式 | 发包侧 | 端口数 |

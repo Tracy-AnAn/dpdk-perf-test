@@ -19,6 +19,8 @@ from common.registry import CaseSpec
 from common.results import ResultWriter, line_rate_pct
 
 SAMPLE_COUNT = 10
+SETTLE_SEC = 30.0     # warm-up window before the official sampling
+SETTLE_SAMPLES = 5    # observational shows spread across the settle window
 TESTPMD_PROMPT = "testpmd> "
 # pktgen 24.10 uses the lib/cli prompt (it draws a stats page and then the
 # CLI line); the framework drives it blind against this gate.
@@ -34,6 +36,10 @@ def _counter_delta(first: Dict[str, Any], last: Dict[str, Any],
     if key not in first or key not in last:
         return None
     return last[key] - first[key]
+
+
+def _snapshot(stats: Dict[int, dict]) -> Dict[str, dict]:
+    return {str(port): stats[port] for port in stats}
 
 
 def _rates(samples: List[Dict[str, Any]], ports: List[int],
@@ -238,6 +244,24 @@ def _run_one_size(spec: CaseSpec, dut_sess: Any, pktgen_sess: Any,
         for port in ports:
             pktgen_sess.cmd("start %d" % port)
 
+    # -- settle phase: let the engine reach steady state before the
+    # official sampling. The settle shows are observational only and are
+    # kept in settle_samples so the ramp-up stays visible.
+    settle_samples: List[Dict[str, Any]] = []
+    for k in range(SETTLE_SAMPLES):
+        print("[%s] group %d/%d size=%d settle %d/%d"
+              % (spec.id, gi + 1, n_groups, size, k + 1, SETTLE_SAMPLES))
+        t = clock()
+        out = dut_sess.cmd("show port stats all")
+        stats = parse_port_stats(out)
+        settle_samples.append({"t": t, "ports": _snapshot(stats)})
+        writer.append_text(
+            "# settle case=%s group=%d/%d size=%d settle=%d/%d t=%.3f\n%s\n"
+            % (spec.id, gi + 1, n_groups, size, k + 1, SETTLE_SAMPLES, t, out),
+            "stats_samples.log")
+        if k < SETTLE_SAMPLES - 1:
+            sleep(SETTLE_SEC / SETTLE_SAMPLES)
+
     samples: List[Dict[str, Any]] = []
     for k in range(SAMPLE_COUNT):
         print("[%s] group %d/%d size=%d sample %d/%d"
@@ -247,7 +271,7 @@ def _run_one_size(spec: CaseSpec, dut_sess: Any, pktgen_sess: Any,
         stats = parse_port_stats(out)
         samples.append({
             "t": t,
-            "ports": {str(port): stats[port] for port in stats},
+            "ports": _snapshot(stats),
         })
         writer.append_text(
             "# case=%s group=%d/%d size=%d sample=%d/%d t=%.3f\n%s\n"
@@ -266,6 +290,7 @@ def _run_one_size(spec: CaseSpec, dut_sess: Any, pktgen_sess: Any,
     xstats = parse_xstats(dut_sess.cmd("show port xstats all"))
     return {
         "size": size,
+        "settle_samples": settle_samples,
         "samples": samples,
         "rate": _rates(samples, ports, size, spec.tx_side),
         "reported_pps": _reported_pps(samples, ports, spec.tx_side),

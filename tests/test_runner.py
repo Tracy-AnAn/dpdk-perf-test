@@ -182,7 +182,7 @@ class TestTesterSideCase(RunCaseHarness):
             "start",
             "clear port stats all",
             "clear fwd stats all",
-        ] + ["show port stats all"] * 10 + [
+        ] + ["show port stats all"] * 15 + [
             "show fwd stats all",
             "show port xstats all",
             "quit",
@@ -216,11 +216,27 @@ class TestTesterSideCase(RunCaseHarness):
         self.assertEqual(pkt[-2], "stop 0")
         self.assertEqual(pkt[-1], "quit")
 
+    def test_settle_before_official_samples(self):
+        dut = self.dut_sessions[0].commands
+        first_show = dut.index("show port stats all")
+        # 5 settle shows followed by the 10 official samples
+        self.assertEqual(dut[first_show:first_show + 5],
+                         ["show port stats all"] * 5)
+        self.assertEqual(dut[first_show + 5:first_show + 15],
+                         ["show port stats all"] * 10)
+        size_result = self.result["groups"][0]["sizes"][0]
+        self.assertEqual(len(size_result["settle_samples"]), 5)
+        self.assertEqual(len(size_result["samples"]), 10)
+        # official samples start after the settle window in fake-clock time
+        self.assertEqual(size_result["settle_samples"][0]["t"], 100.0)
+        self.assertEqual(size_result["samples"][0]["t"], 150.0)
+        self.assertEqual(size_result["samples"][9]["t"], 240.0)
+        self.assertIn("settle case=case1",
+                      (self.out_dir / "stats_samples.log").read_text())
+
     def test_ten_samples_recorded(self):
         size_result = self.result["groups"][0]["sizes"][0]
         self.assertEqual(len(size_result["samples"]), 10)
-        self.assertEqual(size_result["samples"][0]["t"], 100.0)
-        self.assertEqual(size_result["samples"][9]["t"], 190.0)
 
     def test_rates_from_counter_deltas(self):
         # counters: rx_packets 1000 -> 10000 over 90 s => 100 pps
@@ -289,9 +305,10 @@ class TestDutSideCase(RunCaseHarness):
                                       "clear fwd stats all",
                                       "set txpkts %d" % txpkts, "start"])
             cmds = cmds[clear + 4:]
-            self.assertEqual(cmds[:10], ["show port stats all"] * 10)
-            self.assertEqual(cmds[10], "stop")
-            cmds = cmds[11:]
+            # 5 settle shows then the 10 official samples
+            self.assertEqual(cmds[:15], ["show port stats all"] * 15)
+            self.assertEqual(cmds[15], "stop")
+            cmds = cmds[16:]
             self.assertEqual(cmds[:2], ["show fwd stats all",
                                         "show port xstats all"])
             cmds = cmds[2:]
