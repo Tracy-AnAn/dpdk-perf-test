@@ -1,0 +1,126 @@
+# dpdk_perf_test
+
+针对 2x25GE 网卡在 dpdk-testpmd 下的性能自动化测试框架。
+仪表（tester）运行 pktgen 发包，通过 SSH 远程控制 DUT 与仪表完成测试。
+
+## 拓扑假设
+
+- 仪表：2x25GE 网卡，运行 pktgen
+- DUT：2x25GE 网卡，运行 dpdk-testpmd
+- 仪表 1 口与 DUT 1 口对接，仪表 2 口与 DUT 2 口对接（**仪表端口 i <-> DUT 端口 i**）
+- DUT 端口编号即 `global.yaml` 中 `pcie_addrs` 列表的下标（0、1）
+- 单口用例根据 eal 参数中的 `-a` 地址解析出使用的端口，仪表使用对应端口发包
+
+## 环境与安装
+
+- Python 3.8+
+- 依赖：paramiko（SSH）、pyyaml
+
+```bash
+pip install -r requirements.txt
+```
+
+离线运行单元测试（不发起任何网络连接）：
+
+```bash
+python3 -m unittest discover -s tests -v
+```
+
+## 运行
+
+在项目根目录下执行：
+
+```bash
+# 列出全部支持的 case 及描述
+python3 main.py --list
+
+# 运行全部 case
+python3 main.py --run
+
+# 运行指定 case（数字是 caseN 的简写）
+python3 main.py --run 1 3
+
+# 指定全局配置与结果输出目录
+python3 main.py --run --config config/global.yaml --result ./results
+```
+
+任一 case 失败即停止（fail fast），退出码 1；全部成功退出码 0。
+
+## 全局配置 config/global.yaml
+
+| 字段 | 说明 | 默认 |
+| --- | --- | --- |
+| dut.ip / dut.username | DUT 的 SSH 地址与账号 | 必填 |
+| dut.password | SSH 密码；留空表示使用密钥认证 | 空 |
+| dut.testpmd_path | dpdk-testpmd 可执行程序路径；留空表示直接用 `dpdk-testpmd`（依赖 PATH） | 空 |
+| dut.pcie_addrs | 被测网卡 PCIe 地址列表，必须恰好 2 个，顺序即端口编号 | 必填 |
+| tester.ip / tester.username | 仪表服务器的 SSH 地址与账号 | 必填 |
+| tester.password | SSH 密码；留空表示使用密钥认证 | 空 |
+| tester.pktgen_cmd | pktgen 完整启动命令，例如 `./pktgen -l 1-3 -n 4 -- -P -m '[1:2].0, [2:3].1'` | 必填 |
+
+## case 配置 config/cases/caseN.yaml
+
+| 字段 | 说明 |
+| --- | --- |
+| description | case 描述（`--list` 显示） |
+| arg_groups | 启动参数组，1..N 组；多组时遍历每组都测一遍 |
+| arg_groups[].eal_args | EAL 参数，如 `-l 2-3 -n 4 -a 0000:05:00.0`；框架据此解析用到的端口 |
+| arg_groups[].testpmd_args | testpmd 应用参数，如 `-i --txd=4096 --rxd=4096` |
+| arg_groups[].testpmd_cmds | 可选；testpmd 启动后、设置 fwd 模式前执行的交互命令列表 |
+| duration_sec | 每个包长的持续发包时间（秒），> 0 |
+| packet_sizes | 测试包长数组，**线上 L2 帧长（含 4 字节 CRC）** |
+
+包长约定：`packet_sizes` 是线上传输的 L2 帧长（含 4B CRC）。txonly 用例
+（case2/case5）发包时执行 `set txpkts <size-4>`，即 testpmd 载荷长度
+不含 CRC；最小包长必须 >= 46（42B 头部 + 4B CRC），否则运行前校验报错。
+
+发包约定：框架在每次开始发包前都会先向 pktgen 发送 `stp`，因此
+`pktgen_cmd` 的启动方式不受限制（pktgen 的 `-f <脚本>` 即使在启动时
+自动开始发包，也不会影响统计基线）。
+
+## 内置 case
+
+| id | 描述 | fwd 模式 | 发包侧 | 端口数 |
+| --- | --- | --- | --- | --- |
+| case1 | 单口rxonly性能测试 | rxonly | 仪表 | 1 |
+| case2 | 单口txonly性能测试 | txonly | DUT | 1 |
+| case3 | 单口io性能测试 | io | 仪表 | 1 |
+| case4 | 双口rxonly性能测试 | rxonly | 仪表 | 2 |
+| case5 | 双口txonly性能测试 | txonly | DUT | 2 |
+| case6 | 双口io性能测试 | io | 仪表 | 2 |
+
+## 结果文件
+
+每次运行在 `--result` 目录下生成 `<case_id>/<时间戳>/`：
+
+| 文件 | 内容 |
+| --- | --- |
+| result.json | 完整结果：每组的每个包长 10 次采样计数、由首末计数差算出的 pps/Mbit/s、testpmd 自报 pps、fwd stats 与 xstats 解析结果 |
+| summary.md | 汇总表：每组 x 每包长 x 每端口的 pps、Mbit/s、线速百分比 |
+| stats_samples.log | 10 次采样的 `show port stats all` 原始输出 |
+| session_dut.log / session_tester.log | DUT / 仪表交互会话完整记录 |
+
+速率计算：
+
+- pps = (末次 rx_packets - 首次 rx_packets) / 采样时间差；计数非单调或
+  时间差为 0 时记 0.0
+- Mbit/s = (末次 rx_bytes - 首次 rx_bytes) x 8 / 采样时间差
+- 线速百分比（summary.md）：`wire_bps / 25e9 x 100`，其中
+  `wire_bps = pps x (包长 + 20) x 8`，20B = 前导码/SFD(8B) + 帧间隙(12B)；
+  **25 Gbit/s 为 25GE 线速基准**
+
+## 代码结构
+
+```
+main.py            CLI 入口（--list 不依赖 paramiko）
+common/ssh.py      SshClient + ShellChannel（仅传输层）
+common/cli_session.py  交互式 CLI 应用（testpmd/pktgen）会话
+common/config.py   配置加载与校验
+common/ports.py    从 eal 参数解析使用的端口
+common/parser.py   testpmd 输出解析
+common/results.py  结果文件写出
+common/runner.py   用例编排
+common/registry.py case 注册表（不依赖 ssh）
+cases/caseN.py     case 声明
+tests/             离线单元测试
+```
