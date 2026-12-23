@@ -1,0 +1,7 @@
+description: 双口txonly性能测试
+arg_groups:
+  - eal_args: "-l 2-3 -n 4 -a 0000:05:00.0 -a 0000:06:00.0"
+    testpmd_args: "-i --txd=4096 --rxd=4096"
+    testpmd_cmds: []
+duration_sec: 60
+packet_sizes: [64, 128, 256, 512, 1024, 1280, 1518]
