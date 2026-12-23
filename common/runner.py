@@ -20,7 +20,9 @@ from common.results import ResultWriter, line_rate_pct
 
 SAMPLE_COUNT = 10
 TESTPMD_PROMPT = "testpmd> "
-PKTGEN_PROMPT = "pktgen> "
+# pktgen 24.10 uses the lib/cli prompt (it draws a stats page and then the
+# CLI line); the framework drives it blind against this gate.
+PKTGEN_PROMPT = "Pktgen:/>"
 # testpmd "set txpkts" lengths exclude the 4B Ethernet CRC, while
 # packet_sizes are on-wire frame lengths including it (see README).
 CRC_LEN = 4
@@ -127,16 +129,24 @@ def run_case(spec: CaseSpec, cfg: CaseConfig, gcfg: GlobalConfig,
 
     for gi, group in enumerate(cfg.arg_groups):
         ports = group_ports[gi]
+        # EAL's getopt rejects unknown options, so testpmd app args must
+        # follow the "--" separator.
+        eal = group.eal_args.strip()
+        if eal.endswith("--"):
+            eal = eal[:-2].rstrip()
         launch = " ".join(part for part in
-                          (testpmd_bin, group.eal_args, group.testpmd_args)
+                          (testpmd_bin, eal, "--", group.testpmd_args)
                           if part)
         print("[%s] group %d/%d: %s" % (spec.id, gi + 1,
                                        len(cfg.arg_groups), launch))
         dut_sess = CliSession(dut_ssh, launch, TESTPMD_PROMPT)
         pktgen_sess = None
         if spec.tx_side == "tester":
+            # pktgen needs a pty but must own it directly (an interactive
+            # shell in between swallows input), and its full-screen CLI has
+            # no line prompt protocol, so commands go out blind.
             pktgen_sess = CliSession(tester_ssh, gcfg.tester.pktgen_cmd,
-                                     PKTGEN_PROMPT)
+                                     PKTGEN_PROMPT, mode="blind")
         group_result: Dict[str, Any] = {
             "eal_args": group.eal_args,
             "testpmd_args": group.testpmd_args,
@@ -150,7 +160,9 @@ def run_case(spec: CaseSpec, cfg: CaseConfig, gcfg: GlobalConfig,
             dut_sess.cmd("set fwd %s" % spec.fwd_mode)
             if pktgen_sess is not None:
                 pktgen_sess.start()
-                pktgen_sess.cmd("stp")
+                # defensive: make sure every used port starts stopped
+                for port in ports:
+                    pktgen_sess.cmd("stop %d" % port)
 
             for size in cfg.packet_sizes:
                 size_result = _run_one_size(
@@ -202,10 +214,13 @@ def _run_one_size(spec: CaseSpec, dut_sess: Any, pktgen_sess: Any,
             pktgen_sess.cmd("range %d size increment 0" % port)
             pktgen_sess.cmd("set %d size %d" % (port, size))
             pktgen_sess.cmd("enable %d range" % port)
-        pktgen_sess.cmd("stp")
+        # pktgen 24.10 has no str/stp aliases; use start/stop per port.
+        for port in ports:
+            pktgen_sess.cmd("stop %d" % port)
         dut_sess.cmd("clear port stats all")
         dut_sess.cmd("clear fwdstats all")
-        pktgen_sess.cmd("str")
+        for port in ports:
+            pktgen_sess.cmd("start %d" % port)
 
     samples: List[Dict[str, Any]] = []
     for k in range(SAMPLE_COUNT):
@@ -228,7 +243,8 @@ def _run_one_size(spec: CaseSpec, dut_sess: Any, pktgen_sess: Any,
     if spec.tx_side == "dut":
         dut_sess.cmd("stop")
     else:
-        pktgen_sess.cmd("stp")
+        for port in ports:
+            pktgen_sess.cmd("stop %d" % port)
 
     fwd_stats = parse_fwd_stats(dut_sess.cmd("show fwd stats all"))
     xstats = parse_xstats(dut_sess.cmd("show port xstats all"))

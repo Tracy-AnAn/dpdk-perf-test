@@ -39,6 +39,28 @@ class ShellChannel(object):
         match = re.search(self._prompt_re.pattern + r"[ \t\r\n]*\Z", fresh)
         return match is not None
 
+    def write(self, line: str, eol: str = "\n") -> None:
+        """Write line without waiting for any prompt (blind mode)."""
+        self._chan.sendall(line + eol)
+
+    def wait_for(self, pattern: str, timeout: float = 30.0) -> str:
+        """Read passively until pattern matches the buffer; return buffer."""
+        rx = re.compile(pattern)
+        deadline = time.monotonic() + float(timeout)
+        while True:
+            if self._chan.recv_ready():
+                self._chunks.append(
+                    self._chan.recv(65536).decode("utf-8", "replace"))
+            if rx.search(self._text()):
+                return self._text()
+            if self._chan.exit_status_ready():
+                raise SshError("channel closed while waiting for %r; last "
+                               "output: %r" % (pattern, self._text()[-500:]))
+            if time.monotonic() >= deadline:
+                raise SshError("timed out waiting for %r; last output: %r"
+                               % (pattern, self._text()[-500:]))
+            time.sleep(self._POLL_INTERVAL)
+
     def send(self, line: str, timeout: Optional[float] = None) -> str:
         """Write line + "\\n", read until the prompt reappears, return output.
 
@@ -176,7 +198,27 @@ class SshClient(object):
             -> ShellChannel:
         client = self._require_connected()
         try:
-            chan = client.invoke_shell()
+            # TERM=dumb keeps the pty free of VT100 redraw escapes.
+            chan = client.invoke_shell(term="dumb")
         except Exception as exc:
             raise SshError("cannot open shell on %s: %s" % (self.host, exc))
+        return ShellChannel(chan, prompt_regex, cmd_timeout)
+
+    def exec_channel(self, cmd: str, prompt_regex: str,
+                     cmd_timeout: float = 120.0) -> ShellChannel:
+        """Run cmd on a dedicated channel with a pty and no login shell in
+        between, and return the channel for interactive use.
+
+        Some CLI apps (pktgen) ignore input when an interactive shell sits
+        between sshd and the app; exec+pty hands the pty to the app directly.
+        """
+        client = self._require_connected()
+        try:
+            chan = client.get_transport().open_session(timeout=10)
+            chan.settimeout(0.0)
+            chan.get_pty(term="dumb")
+            chan.exec_command(cmd)
+        except Exception as exc:
+            raise SshError("cannot run %r on %s: %s"
+                           % (cmd[:80], self.host, exc))
         return ShellChannel(chan, prompt_regex, cmd_timeout)

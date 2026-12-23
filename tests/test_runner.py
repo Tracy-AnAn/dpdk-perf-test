@@ -55,9 +55,10 @@ class FakeCliSession(object):
     instances = []
     stats_ports = [0]
 
-    def __init__(self, ssh, launch_cmd, prompt):
+    def __init__(self, ssh, launch_cmd, prompt, mode="shell"):
         self.launch_cmd = launch_cmd
         self.prompt = prompt
+        self.mode = mode
         self.commands = []
         self._stats_calls = 0
         FakeCliSession.instances.append(self)
@@ -138,7 +139,7 @@ class RunCaseHarness(unittest.TestCase):
     @property
     def pktgen_sessions(self):
         return [f for f in FakeCliSession.instances
-                if f.prompt == "pktgen> "]
+                if f.prompt == "Pktgen:/>"]
 
 
 class TestTesterSideCase(RunCaseHarness):
@@ -152,11 +153,14 @@ class TestTesterSideCase(RunCaseHarness):
     def test_two_sessions_created(self):
         self.assertEqual(len(self.dut_sessions), 1)
         self.assertEqual(len(self.pktgen_sessions), 1)
+        # testpmd is prompt-synced; pktgen is blind (full-screen UI)
+        self.assertEqual(self.dut_sessions[0].mode, "shell")
+        self.assertEqual(self.pktgen_sessions[0].mode, "blind")
 
     def test_launch_commands(self):
         self.assertEqual(
             self.dut_sessions[0].launch_cmd,
-            "dpdk-testpmd -l 2-3 -n 4 -a 0000:05:00.0 -i")
+            "dpdk-testpmd -l 2-3 -n 4 -a 0000:05:00.0 -- -i")
         self.assertEqual(self.pktgen_sessions[0].launch_cmd, PKTGEN_CMD)
 
     def test_dut_command_stream(self):
@@ -172,16 +176,16 @@ class TestTesterSideCase(RunCaseHarness):
 
     def test_pktgen_command_stream(self):
         self.assertEqual(self.pktgen_sessions[0].commands, [
-            "stp",
+            "stop 0",
             "range 0 size start 64",
             "range 0 size min 64",
             "range 0 size max 64",
             "range 0 size increment 0",
             "set 0 size 64",
             "enable 0 range",
-            "stp",
-            "str",
-            "stp",
+            "stop 0",
+            "start 0",
+            "stop 0",
             "quit",
         ])
 
@@ -192,7 +196,11 @@ class TestTesterSideCase(RunCaseHarness):
                         dut.index("clear fwdstats all"))
         self.assertLess(dut.index("clear fwdstats all"),
                         dut.index("show port stats all"))
-        self.assertLess(pkt.index("stp"), pkt.index("str"))
+        # traffic stops before it starts, and stops again after sampling
+        self.assertLess(pkt.index("stop 0"), pkt.index("start 0"))
+        self.assertGreater(pkt.index("start 0"), pkt.index("set 0 size 64"))
+        self.assertEqual(pkt[-2], "stop 0")
+        self.assertEqual(pkt[-1], "quit")
 
     def test_ten_samples_recorded(self):
         size_result = self.result["groups"][0]["sizes"][0]
@@ -277,7 +285,8 @@ class TestDualPortCase(RunCaseHarness):
             spec, self.make_cfg(eal="-l 2-3 -n 4 -a 0000:05:00.0 "
                                "-a 0000:06:00.0"))
         self.assertEqual(self.pktgen_sessions[0].commands, [
-            "stp",
+            "stop 0",
+            "stop 1",
             "range 0 size start 64",
             "range 0 size min 64",
             "range 0 size max 64",
@@ -290,9 +299,12 @@ class TestDualPortCase(RunCaseHarness):
             "range 1 size increment 0",
             "set 1 size 64",
             "enable 1 range",
-            "stp",
-            "str",
-            "stp",
+            "stop 0",
+            "stop 1",
+            "start 0",
+            "start 1",
+            "stop 0",
+            "stop 1",
             "quit",
         ])
         self.assertEqual(result["groups"][0]["ports"], [0, 1])
@@ -314,7 +326,7 @@ class TestMultipleArgGroups(RunCaseHarness):
         self.assertEqual(len(self.pktgen_sessions), 2)
         self.assertEqual(self.dut_sessions[1].launch_cmd,
                          "dpdk-testpmd -l 2-3 -n 4 -a 0000:05:00.0 "
-                         "-i --txd=2048")
+                         "-- -i --txd=2048")
         import json
         saved = json.loads((self.out_dir / "result.json").read_text())
         self.assertEqual(len(saved["groups"]), 2)
