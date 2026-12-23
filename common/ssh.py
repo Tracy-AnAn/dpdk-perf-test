@@ -82,7 +82,9 @@ class ShellChannel(object):
                 raise SshError("shell channel closed while waiting for "
                                "prompt; last output: %r" % self._text()[-500:])
             if self._at_prompt(start_len):
-                return self._text()
+                # Return only this command's fresh output; the full
+                # transcript stays in the buffer for log().
+                return self._text()[start_len:]
             now = time.monotonic()
             if now >= deadline and not got_bytes:
                 raise SshError(
