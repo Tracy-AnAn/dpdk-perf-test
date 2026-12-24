@@ -25,6 +25,10 @@ XSTATS_TEXT = """
 rx_good_packets: 1250000
 tx_good_packets: 1249990
 rx_missed_errors: 3
+rx_pkts.nic: 2000000
+rx_dma_missed_pkt: 100
+pwc_rmac_full_drop: 200
+pwc_rmac_half_drop: 0
 """
 
 PKTGEN_CMD = "./pktgen -l 1-3 -n 4 -- -P -m '[1:2].0, [2:3].1'"
@@ -317,6 +321,15 @@ class TestDutSideCase(RunCaseHarness):
     def test_two_sizes_in_result(self):
         self.assertEqual([s["size"] for s in
                           self.result["groups"][0]["sizes"]], [64, 128])
+
+    def test_summary_rows_carry_drop_counters(self):
+        # xstats are keyed by int port; a str lookup here silently zeroes
+        # the drop columns (real regression seen on the bench).
+        summary = (self.out_dir / "summary.md").read_text(encoding="utf-8")
+        # 100/2000000 = 0.0050%, 200/2000000 = 0.0100%, 0 -> 0.0000%
+        self.assertIn("| 100 | 200 | 0 | 0.0050% | 0.0100% | 0.0000% |",
+                      summary)
+        self.assertNotIn("| 0 | 0 | 0 | - | - | - |", summary)
 
 
 class TestDualPortCase(RunCaseHarness):

@@ -187,7 +187,9 @@ def run_case(spec: CaseSpec, cfg: CaseConfig, gcfg: GlobalConfig,
                 rate = size_result["rate"]
                 for port in ports:
                     key = str(port)
-                    xs = size_result["xstats"].get(key, {})
+                    # xstats is keyed by the raw int port index (parser
+                    # output); rate uses the string form.
+                    xs = size_result["xstats"].get(port, {})
                     row = {
                         "group": gi + 1, "size": size, "port": port,
                         "pps": rate[key]["pps"],
@@ -205,12 +207,13 @@ def run_case(spec: CaseSpec, cfg: CaseConfig, gcfg: GlobalConfig,
             dut_transcripts.append(dut_sess.transcript())
             # Best effort: a quit racing console output can leave the app
             # alive and holding the NIC ports, which blocks every later
-            # run. Kill any leftovers; "; true" absorbs pkill's exit 1
-            # when nothing matched.
+            # run. sudo -n reaches root-owned processes when testpmd runs
+            # under sudo; "; true" absorbs pkill's exit 1 when nothing
+            # matched and sudo's failure when no NOPASSWD is configured.
             for ssh, proc in ((tester_ssh, "pktgen"),
-                              (dut_ssh, testpmd_bin.rsplit("/", 1)[-1])):
+                              (dut_ssh, "dpdk-testpmd")):
                 try:
-                    ssh.exec("pkill -x %s; true" % proc, timeout=10)
+                    ssh.exec("sudo -n pkill -x %s; true" % proc, timeout=10)
                 except Exception:
                     pass
 
