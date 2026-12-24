@@ -69,10 +69,11 @@ def collect(run_dirs: List[Path]) -> List[Dict[str, Any]]:
                 data = json.load(fh)
             case_id = data.get("case", case_dir.name)
             sizes = []
-            for group in data.get("groups", []):
+            for gi, group in enumerate(data.get("groups", [])):
                 ports = [str(p) for p in group.get("ports", [])]
                 for size_entry in group.get("sizes", []):
                     sizes.append({
+                        "gidx": gi,
                         "group": group,
                         "size": size_entry["size"],
                         "ports": ports,
@@ -88,6 +89,37 @@ def collect(run_dirs: List[Path]) -> List[Dict[str, Any]]:
                 "sizes": sizes,
             }
     return [merged[k] for k in sorted(merged)]
+
+
+def group_label(group: Dict[str, Any], gidx: int) -> str:
+    """Compact variant label for an arg group: its testpmd_args."""
+    args = (group.get("testpmd_args") or "").strip()
+    if args.startswith("-i"):
+        args = args[2:].strip()
+    return args or "组%d" % (gidx + 1)
+
+
+def case_views(case: Dict[str, Any]) -> List[tuple]:
+    """One (title, sizes) view per arg group.
+
+    Single-group cases keep the plain case title (the common shape).
+    Multi-group cases label each view with its testpmd_args so variants
+    like --rxq=1 vs --rxq=8 get their own panel instead of plotting
+    duplicate points onto one size axis.
+    """
+    by_gidx: Dict[int, List[Dict[str, Any]]] = {}
+    order: List[int] = []
+    for row in case["sizes"]:
+        gidx = row["gidx"]
+        if gidx not in by_gidx:
+            by_gidx[gidx] = []
+            order.append(gidx)
+        by_gidx[gidx].append(row)
+    if len(order) == 1:
+        return [(case["title"], case["sizes"])]
+    return [("%s · %s" % (case["title"],
+                          group_label(by_gidx[g][0]["group"], g)),
+             by_gidx[g]) for g in order]
 
 
 def esc(text: Any) -> str:
@@ -252,12 +284,25 @@ def build_html(cases: List[Dict[str, Any]], run_dir: Path) -> str:
         % (SERIES_COLORS[i], esc(key))
         for i, (key, _field, _short) in enumerate(DROP_COUNTERS))
 
-    throughput_panels = "".join(
-        '<div class="panel"><h3>%s</h3>%s</div>'
-        % (esc(c["title"]), line_panel(c)) for c in cases)
-    drop_panels = "".join(
-        '<div class="panel"><h3>%s</h3>%s</div>'
-        % (esc(c["title"]), drop_panel(c)) for c in cases)
+    # one panel view per arg group; a case is multi-group when any of its
+    # size rows carries a group index beyond the first
+    views = [view for c in cases for view in case_views(c)]
+    multi = any(len({r["gidx"] for r in c["sizes"]}) > 1 for c in cases)
+
+    def _panel(builder, view):
+        title, sizes = view
+        return ('<div class="panel"><h3>%s</h3>%s</div>'
+                % (esc(title), builder({"title": title, "sizes": sizes})))
+
+    throughput_panels = "".join(_panel(line_panel, v) for v in views)
+    drop_panels = "".join(_panel(drop_panel, v) for v in views)
+
+    def _key_cells(row, case_title):
+        cells = "<td>%s</td>" % esc(case_title)
+        if multi:
+            cells += ("<td>%s</td>"
+                      % esc(group_label(row["group"], row["gidx"])))
+        return cells
 
     rows_th = []
     rows_drop = []
@@ -273,8 +318,9 @@ def build_html(cases: List[Dict[str, Any]], run_dir: Path) -> str:
                        fmt_compact(rate.get("mbps", 0)),
                        rate.get("line_rate_pct", 0.0)))
                 rows_th.append(
-                    '<tr><td>%s</td><td>%d</td><td>%s</td>%s</tr>'
-                    % (esc(c["title"]), row["size"], esc(port), cells_rate))
+                    '<tr>%s<td>%d</td><td>%s</td>%s</tr>'
+                    % (_key_cells(row, c["title"]), row["size"], esc(port),
+                       cells_rate))
                 cells_drop = []
                 for key, _field, _short in DROP_COUNTERS:
                     value = xs.get(key, 0) or 0
@@ -284,8 +330,8 @@ def build_html(cases: List[Dict[str, Any]], run_dir: Path) -> str:
                     cells_drop.append("<td>%s</td><td>%s</td>"
                                       % (fmt_compact(value), ratio_text))
                 rows_drop.append(
-                    '<tr><td>%s</td><td>%d</td><td>%s</td>%s</tr>'
-                    % (esc(c["title"]), row["size"], esc(port),
+                    '<tr>%s<td>%d</td><td>%s</td>%s</tr>'
+                    % (_key_cells(row, c["title"]), row["size"], esc(port),
                        "".join(cells_drop)))
 
     drop_head = "".join("<th>%s</th><th>%s 占收包比</th>"
@@ -294,6 +340,14 @@ def build_html(cases: List[Dict[str, Any]], run_dir: Path) -> str:
     html = TEMPLATE
     html = html.replace("/*TITLE*/", "dpdk_perf_test 结果汇总 %s"
                         % esc(run_dir.name))
+    # key columns (case / variant / size / port) are left-aligned; the
+    # variant column only exists in multi-group reports
+    key_cols = 4 if multi else 3
+    align_cols = ", ".join("th:nth-child(%d), td:nth-child(%d)" % (i, i)
+                           for i in range(1, key_cols + 1))
+    html = html.replace("/*ALIGN_COLS*/", align_cols)
+    html = html.replace("<!--VARIANT_TH-->",
+                        "<th>变体</th>" if multi else "")
     html = html.replace("<!--LEGEND_PORTS-->", legend_ports)
     html = html.replace("<!--LEGEND_DROPS-->", legend_drops)
     html = html.replace("<!--THROUGHPUT-->", throughput_panels)
@@ -338,8 +392,7 @@ table { border-collapse: collapse; width: 100%; font-size: 12.5px;
         margin-top: 6px; background: #ffffff; }
 th, td { border-bottom: 1px solid #e7e7e7; padding: 5px 8px;
          text-align: right; font-variant-numeric: tabular-nums; }
-th:first-child, td:first-child, th:nth-child(2), td:nth-child(2),
-th:nth-child(3), td:nth-child(3) { text-align: left; }
+/*ALIGN_COLS*/ { text-align: left; }
 th { color: #666666; font-weight: 600; background: #ffffff; }
 #tip { position: fixed; display: none; pointer-events: none;
        background: #ffffff; border: 1px solid rgba(11,11,11,0.10);
@@ -364,7 +417,7 @@ th { color: #666666; font-weight: 600; background: #ffffff; }
 </div>
 <h2>吞吐数据表</h2>
 <table>
-<thead><tr><th>case</th><th>包长 (B)</th><th>口</th><th>pps</th><th>Mbit/s</th><th>线速%</th></tr></thead>
+<thead><tr><th>case</th><!--VARIANT_TH--><th>包长 (B)</th><th>口</th><th>pps</th><th>Mbit/s</th><th>线速%</th></tr></thead>
 <tbody>
 <!--ROWS_TH-->
 </tbody>
@@ -372,7 +425,7 @@ th { color: #666666; font-weight: 600; background: #ffffff; }
 <h2>丢包计数数据表</h2>
 <p class="note">占收包比 = 计数值 / rx_pkts.nic（NIC 层总收包，同窗口同端口）。</p>
 <table>
-<thead><tr><th>case</th><th>包长 (B)</th><th>口</th><!--DROP_HEAD--></tr></thead>
+<thead><tr><th>case</th><!--VARIANT_TH--><th>包长 (B)</th><th>口</th><!--DROP_HEAD--></tr></thead>
 <tbody>
 <!--ROWS_DROP-->
 </tbody>

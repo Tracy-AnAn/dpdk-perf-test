@@ -5,25 +5,37 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from report_html import DROP_COUNTERS, collect, drop_panel, fmt_compact, \
-    line_panel
+from report_html import DROP_COUNTERS, build_html, case_views, collect, \
+    drop_panel, esc, fmt_compact, group_label, line_panel
 
 
-def write_case(run_dir: Path, case_id: str, sizes, ports=("0",)):
+def write_case(run_dir: Path, case_id: str, sizes=(), ports=("0",),
+               groups_spec=None):
+    """Write a caseN/result.json fixture.
+
+    Default shape matches the real runner: one arg group holding every
+    size. groups_spec overrides it as [(testpmd_args, sizes), ...] for
+    multi-group cases (rxq variants and the like).
+    """
     case_dir = run_dir / case_id
     case_dir.mkdir(parents=True)
+    if groups_spec is None:
+        groups_spec = [("", sizes)]
     groups = []
-    for size in sizes:
-        rate = {p: {"pps": 1000.0 * size, "mbps": 1.0,
-                    "line_rate_pct": min(size / 20.0, 100.0)} for p in ports}
-        xstats = {p: {"rx_good_packets": 1000000,
-                      "rx_dma_missed_pkt": 5 * size,
-                      "pwc_rmac_full_drop": size * 10,
-                      "pwc_rmac_half_drop": size * 3} for p in ports}
-        groups.append({"ports": list(ports), "sizes": [{
-            "size": size, "rate": rate, "reported_pps": {},
-            "xstats": xstats, "samples": [],
-        }]})
+    for testpmd_args, group_sizes in groups_spec:
+        entries = []
+        for size in group_sizes:
+            rate = {p: {"pps": 1000.0 * size, "mbps": 1.0,
+                        "line_rate_pct": min(size / 20.0, 100.0)}
+                    for p in ports}
+            xstats = {p: {"rx_good_packets": 1000000,
+                          "rx_dma_missed_pkt": 5 * size,
+                          "pwc_rmac_full_drop": size * 10,
+                          "pwc_rmac_half_drop": size * 3} for p in ports}
+            entries.append({"size": size, "rate": rate, "reported_pps": {},
+                            "xstats": xstats, "samples": []})
+        groups.append({"testpmd_args": testpmd_args,
+                       "ports": list(ports), "sizes": entries})
     payload = {"case": case_id, "description": case_id, "groups": groups}
     with open(case_dir / "result.json", "w", encoding="utf-8") as fh:
         json.dump(payload, fh)
@@ -55,6 +67,35 @@ class TestCollect(unittest.TestCase):
     def test_collect_skips_dirs_without_result(self):
         (self.run_dir / "case9").mkdir()
         self.assertEqual(len(collect([self.run_dir])), 2)
+
+    def test_collect_records_group_index_and_views_split(self):
+        write_case(self.run_dir / "mg", "case1",
+                   groups_spec=[("-i --rxq=8 --txq=8", (64, 128)),
+                                ("-i --rxq=1 --txq=1", (64, 128))])
+        case = collect([self.run_dir / "mg"])[0]
+        self.assertEqual([r["gidx"] for r in case["sizes"]], [0, 0, 1, 1])
+        views = case_views(case)
+        self.assertEqual(len(views), 2)
+        self.assertIn("rxq=1", views[1][0])
+        self.assertEqual([s["size"] for s in views[1][1]], [64, 128])
+
+    def test_single_group_case_keeps_plain_title(self):
+        case = collect([self.run_dir])[0]
+        views = case_views(case)
+        self.assertEqual(len(views), 1)
+        self.assertEqual(views[0][0], case["title"])
+        self.assertEqual(len(views[0][1]), len(case["sizes"]))
+
+
+class TestGroupLabel(unittest.TestCase):
+
+    def test_strips_interactive_flag(self):
+        self.assertEqual(
+            group_label({"testpmd_args": "-i --rxq=1"}, 0), "--rxq=1")
+
+    def test_empty_args_fall_back_to_group_number(self):
+        self.assertEqual(group_label({"testpmd_args": ""}, 1), "组2")
+        self.assertEqual(group_label({}, 0), "组1")
 
 
 class TestFmtCompact(unittest.TestCase):
@@ -99,6 +140,41 @@ class TestPanels(unittest.TestCase):
         svg = drop_panel(self.case)
         self.assertNotIn('class="bar"', svg)
         self.assertIn("三个丢包计数均为 0", svg)
+
+
+class TestBuildHtml(unittest.TestCase):
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.run_dir = Path(self._tmp.name)
+        write_case(self.run_dir / "run", "case1",
+                   groups_spec=[("-i --rxq=8 --txq=8", (64,)),
+                                ("-i --rxq=1 --txq=1", (64,))])
+        write_case(self.run_dir / "run", "case4", (64,), ports=("0", "1"))
+        self.cases = collect([self.run_dir / "run"])
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def test_multi_group_report_splits_panels_and_adds_variant_column(self):
+        html = build_html(self.cases, self.run_dir / "run")
+        # case1 gets 2 throughput + 2 drop panels, case4 keeps 1 + 1
+        self.assertEqual(html.count("<h3>"), 6)
+        # 2 panel headers + 2 svg aria-labels carry the variant title
+        self.assertEqual(html.count("单口rxonly · --rxq=1 --txq=1"), 4)
+        # both data tables gain the variant column, rows carry the label
+        self.assertEqual(html.count("<th>变体</th>"), 2)
+        self.assertEqual(html.count("<td>--rxq=1 --txq=1</td>"), 2)
+
+    def test_single_group_report_has_no_variant_column(self):
+        write_case(self.run_dir / "solo", "case1", (64,))
+        cases = collect([self.run_dir / "solo"])
+        html = build_html(cases, self.run_dir / "solo")
+        self.assertNotIn("<th>变体</th>", html)
+        self.assertNotIn("<td>组", html)
+        self.assertEqual(html.count("<h3>"), 2)  # 1 case x 2 panel kinds
+        for view_title, _sizes in case_views(cases[0]):
+            self.assertIn("<h3>%s</h3>" % esc(view_title), html)
 
 
 if __name__ == "__main__":
