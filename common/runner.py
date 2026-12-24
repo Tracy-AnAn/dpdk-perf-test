@@ -16,7 +16,8 @@ from common.config import CaseConfig, GlobalConfig
 from common.parser import parse_port_stats, parse_fwd_stats, parse_xstats
 from common.ports import resolve_ports
 from common.registry import CaseSpec
-from common.results import ResultWriter, line_rate_pct
+from common.results import DROP_COUNTERS, RX_PKTS_NIC_KEY, ResultWriter, \
+    line_rate_pct
 
 SAMPLE_COUNT = 10
 SETTLE_SEC = 30.0     # warm-up window before the official sampling
@@ -186,11 +187,16 @@ def run_case(spec: CaseSpec, cfg: CaseConfig, gcfg: GlobalConfig,
                 rate = size_result["rate"]
                 for port in ports:
                     key = str(port)
-                    summary_rows.append({
+                    xs = size_result["xstats"].get(key, {})
+                    row = {
                         "group": gi + 1, "size": size, "port": port,
                         "pps": rate[key]["pps"],
                         "mbps": rate[key]["mbps"],
-                    })
+                        "rx_pkts_nic": xs.get(RX_PKTS_NIC_KEY, 0) or 0,
+                    }
+                    for xkey, row_key, _short in DROP_COUNTERS:
+                        row[row_key] = xs.get(xkey, 0) or 0
+                    summary_rows.append(row)
         finally:
             if pktgen_sess is not None:
                 pktgen_sess.quit()

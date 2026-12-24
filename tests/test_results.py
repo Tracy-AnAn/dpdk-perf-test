@@ -61,7 +61,9 @@ class TestResultWriter(unittest.TestCase):
         path = self.writer.write_summary(
             "case3", "单口io性能测试",
             [{"group": 1, "size": 64, "port": 0, "pps": 1488095.0,
-              "mbps": 761.184128}],
+              "mbps": 761.184128,
+              "dma_missed_pkt": 5, "rmac_full_drop": 10,
+              "rmac_half_drop": 0, "rx_pkts_nic": 1000000}],
             self.case_dir / "summary.md")
         text = path.read_text(encoding="utf-8")
         self.assertIn("单口io性能测试", text)
@@ -69,6 +71,18 @@ class TestResultWriter(unittest.TestCase):
         # line_rate_pct(1488095, 64) = 1488095*84*8/25e9*100 = 3.99999936
         self.assertIn("4.0000", text)
         self.assertIn("25 Gbit/s", text)
+        # drop counters and ratios vs rx_pkts.nic: 5/1e6 = 0.0050%,
+        # 10/1e6 = 0.0010%, 0 -> 0.0000%
+        self.assertIn("| 5 | 10 | 0 | 0.0050% | 0.0010% | 0.0000% |", text)
+        self.assertIn("丢包率分母: rx_pkts.nic", text)
+
+    def test_write_summary_without_counters_renders_dash(self):
+        path = self.writer.write_summary(
+            "case1", "单口rxonly性能测试",
+            [{"group": 1, "size": 64, "port": 0, "pps": 100.0, "mbps": 1.0}],
+            self.case_dir / "summary.md")
+        self.assertIn("| 0 | 0 | 0 | - | - | - |",
+                      path.read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

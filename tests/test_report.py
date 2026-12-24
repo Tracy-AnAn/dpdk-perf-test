@@ -94,7 +94,7 @@ class TestPanels(unittest.TestCase):
     def test_drop_panel_all_zero_renders_note(self):
         for row in self.case["sizes"]:
             for port in row["ports"]:
-                for key, _label in DROP_COUNTERS:
+                for key, _field, _short in DROP_COUNTERS:
                     row["xstats"][port][key] = 0
         svg = drop_panel(self.case)
         self.assertNotIn('class="bar"', svg)

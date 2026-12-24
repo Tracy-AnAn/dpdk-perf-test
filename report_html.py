@@ -19,11 +19,9 @@ import sys
 from pathlib import Path
 from typing import Any, Dict, List
 
-DROP_COUNTERS = [
-    ("rx_dma_missed_pkt", "rx_dma_missed_pkt"),
-    ("pwc_rmac_full_drop", "pwc_rmac_full_drop"),
-    ("pwc_rmac_half_drop", "pwc_rmac_half_drop"),
-]
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from common.results import DROP_COUNTERS, RX_PKTS_NIC_KEY  # noqa: E402
+
 CASE_TITLES = {
     "case1": "case1 单口rxonly",
     "case2": "case2 单口txonly",
@@ -184,7 +182,7 @@ def drop_panel(case: Dict[str, Any], width: int = 360, height: int = 210,
     totals = []  # per size: {counter: sum over ports}
     for row in sizes:
         entry = {}
-        for key, _label in DROP_COUNTERS:
+        for key, _field, _short in DROP_COUNTERS:
             entry[key] = sum(row["xstats"].get(p, {}).get(key, 0)
                              for p in ports)
         totals.append(entry)
@@ -226,7 +224,7 @@ def drop_panel(case: Dict[str, Any], width: int = 360, height: int = 210,
             parts.append('<text x="%d" y="%d" font-size="10" fill="%s" '
                          'text-anchor="middle">%d</text>'
                          % (cx, height - 8, INK2, row["size"]))
-        for ci, (key, _label) in enumerate(DROP_COUNTERS):
+        for ci, (key, _field, _short) in enumerate(DROP_COUNTERS):
             value = totals[i][key]
             bh = (14 + plot_h) - y_pos(value)
             bx = cx - group_w // 2 + ci * (bar_w + 2)
@@ -235,8 +233,8 @@ def drop_panel(case: Dict[str, Any], width: int = 360, height: int = 210,
             parts.append('<rect class="bar" data-tip="%s  %s: %s" '
                          'x="%d" y="%d" width="%d" height="%d" fill="%s" '
                          'rx="2" tabindex="0"/>'
-                         % (esc("size %d" % row["size"]),
-                            esc(DROP_COUNTERS[ci][1]), esc(fmt_compact(value)),
+                         % (esc("size %d" % row["size"]), esc(key),
+                            esc(fmt_compact(value)),
                             bx, y_pos(value), bar_w, bh, SERIES_COLORS[ci]))
     parts.append("</svg>")
     return "".join(parts)
@@ -251,8 +249,8 @@ def build_html(cases: List[Dict[str, Any]], run_dir: Path) -> str:
     legend_drops = "".join(
         '<span class="lg"><span class="key bar" '
         'style="background:%s"></span>%s</span>'
-        % (SERIES_COLORS[i], esc(label))
-        for i, (_key, label) in enumerate(DROP_COUNTERS))
+        % (SERIES_COLORS[i], esc(key))
+        for i, (key, _field, _short) in enumerate(DROP_COUNTERS))
 
     throughput_panels = "".join(
         '<div class="panel"><h3>%s</h3>%s</div>'
@@ -268,7 +266,7 @@ def build_html(cases: List[Dict[str, Any]], run_dir: Path) -> str:
             for port in row["ports"]:
                 rate = row["rate"].get(port, {})
                 xs = row["xstats"].get(port, {})
-                good = xs.get("rx_good_packets", 0) or 0
+                denom = xs.get(RX_PKTS_NIC_KEY, 0) or 0
                 cells_rate = "".join(
                     "<td>%s</td><td>%s</td><td>%.2f%%</td>"
                     % (fmt_compact(rate.get("pps", 0)),
@@ -278,9 +276,9 @@ def build_html(cases: List[Dict[str, Any]], run_dir: Path) -> str:
                     '<tr><td>%s</td><td>%d</td><td>%s</td>%s</tr>'
                     % (esc(c["title"]), row["size"], esc(port), cells_rate))
                 cells_drop = []
-                for key, _label in DROP_COUNTERS:
+                for key, _field, _short in DROP_COUNTERS:
                     value = xs.get(key, 0) or 0
-                    ratio = (value / good * 100.0) if good else None
+                    ratio = (value / denom * 100.0) if denom else None
                     ratio_text = ("%.4f%%" % ratio) if ratio is not None \
                         else "-"
                     cells_drop.append("<td>%s</td><td>%s</td>"
@@ -290,8 +288,9 @@ def build_html(cases: List[Dict[str, Any]], run_dir: Path) -> str:
                     % (esc(c["title"]), row["size"], esc(port),
                        "".join(cells_drop)))
 
-    drop_head = "".join("<th>%s</th><th>占收包比</th>" % esc(label)
-                        for _key, label in DROP_COUNTERS)
+    drop_head = "".join("<th>%s</th><th>%s 占收包比</th>"
+                        % (esc(short), esc(short))
+                        for _key, _field, short in DROP_COUNTERS)
     html = TEMPLATE
     html = html.replace("/*TITLE*/", "dpdk_perf_test 结果汇总 %s"
                         % esc(run_dir.name))
@@ -371,7 +370,7 @@ th { color: #666666; font-weight: 600; background: #ffffff; }
 </tbody>
 </table>
 <h2>丢包计数数据表</h2>
-<p class="note">占收包比 = 计数值 / rx_good_packets（同窗口同端口）。</p>
+<p class="note">占收包比 = 计数值 / rx_pkts.nic（NIC 层总收包，同窗口同端口）。</p>
 <table>
 <thead><tr><th>case</th><th>包长 (B)</th><th>口</th><!--DROP_HEAD--></tr></thead>
 <tbody>
