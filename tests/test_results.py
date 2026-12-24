@@ -71,9 +71,9 @@ class TestResultWriter(unittest.TestCase):
         # line_rate_pct(1488095, 64) = 1488095*84*8/25e9*100 = 3.99999936
         self.assertIn("4.0000", text)
         self.assertIn("25 Gbit/s", text)
-        # drop counters and ratios vs rx_pkts.nic: 5/1e6 = 0.0050%,
+        # drop counters and ratios vs rx_pkts.nic: 5/1e6 = 0.0005%,
         # 10/1e6 = 0.0010%, 0 -> 0.0000%
-        self.assertIn("| 5 | 10 | 0 | 0.0050% | 0.0010% | 0.0000% |", text)
+        self.assertIn("| 5 | 10 | 0 | 0.0005% | 0.0010% | 0.0000% |", text)
         self.assertIn("丢包率分母: rx_pkts.nic", text)
 
     def test_write_summary_without_counters_renders_dash(self):
