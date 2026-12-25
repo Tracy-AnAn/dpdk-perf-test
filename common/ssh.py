@@ -56,11 +56,13 @@ class ShellChannel(object):
     def send(self, line: str, timeout: Optional[float] = None) -> str:
         """Write line + "\\n", read until the prompt reappears, return output.
 
-        A prompt anywhere in the fresh region completes the command once the
-        console stays quiet for _PROMPT_QUIET seconds: async driver messages
-        (link-status polls) can land after the prompt and must not stall the
-        round trip. Returns only this command's fresh output; the full
-        transcript stays in the buffer for log().
+        Completion needs a BARE prompt line (nothing after it): the echoed
+        command itself contains the prompt ("testpmd> show port xstats all")
+        and on a busy DUT the real output can arrive after a quiet window,
+        so matching the echo would cut the output off. Async driver messages
+        after the real prompt are absorbed by the _PROMPT_QUIET silence.
+        Returns only this command's fresh output; the full transcript stays
+        in the buffer for log().
 
         Raises SshError (with the last 500 chars of output) when the prompt
         does not reappear within the timeout, or when the channel closes.
@@ -69,7 +71,10 @@ class ShellChannel(object):
         self._chan.sendall(line + "\n")
         deadline = time.monotonic() + (
             self._cmd_timeout if timeout is None else float(timeout))
-        prompt_re = re.compile(self._prompt_re.pattern + r"[ \t\r\n]*")
+        # a bare prompt: line starts with the prompt and carries nothing
+        # after it (the echo line carries the command text instead)
+        prompt_re = re.compile(r"(?m)^" + self._prompt_re.pattern
+                               + r"[ \t]*\r?$")
         prompt_seen_at: Optional[float] = None
         while True:
             got_bytes = False
