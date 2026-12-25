@@ -22,7 +22,8 @@ _ROW_TX_PKTS = 8   # "Total Tx Pkts"
 
 
 def _num(text: str):
-    text = text.strip()
+    # pktgen paints counters with thousands separators ("42,000,833")
+    text = text.strip().replace(",", "")
     if not text.isdigit():
         return None
     return int(text)
