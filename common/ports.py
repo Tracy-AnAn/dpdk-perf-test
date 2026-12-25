@@ -34,3 +34,32 @@ def resolve_ports(eal_args: str, pcie_addrs: List[str]) -> List[int]:
     if not found:
         return list(range(len(pcie_addrs)))
     return found
+
+
+def mentions_ports(eal_args: str) -> bool:
+    """True when eal_args carries its own -a/-w/--allow/--pci-whitelist."""
+    return bool(_ALLOW_RE.search(eal_args or ""))
+
+
+def select_ports(spec_ports: int, pcie_addrs: List[str],
+                 single_port: int) -> List[int]:
+    """pcie_addrs indices a case with spec_ports ports runs on.
+
+    1 port -> [single_port]; 2 ports -> every addr in order. Raises
+    ValueError when single_port is out of range for pcie_addrs.
+    """
+    if spec_ports == 1:
+        if not 0 <= single_port < len(pcie_addrs):
+            raise ValueError(
+                "dut.single_port %d is out of range for pcie_addrs %s "
+                "(valid indices 0..%d)"
+                % (single_port, pcie_addrs, len(pcie_addrs) - 1))
+        return [single_port]
+    return list(range(len(pcie_addrs)))
+
+
+def eal_with_ports(eal_args: str, ports: List[int],
+                   pcie_addrs: List[str]) -> str:
+    """eal_args with the -a args for ports (pcie_addrs indices) appended."""
+    return " ".join([eal_args] +
+                    ["-a %s" % pcie_addrs[i] for i in ports])

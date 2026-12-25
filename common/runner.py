@@ -9,12 +9,12 @@ from __future__ import annotations
 import datetime
 import time
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from common.cli_session import CliSession
 from common.config import CaseConfig, GlobalConfig
 from common.parser import parse_port_stats, parse_fwd_stats, parse_xstats
-from common.ports import resolve_ports
+from common.ports import eal_with_ports, mentions_ports, select_ports
 from common.registry import CaseSpec
 from common.results import DROP_COUNTERS, RX_PKTS_NIC_KEY, ResultWriter, \
     line_rate_pct
@@ -87,21 +87,29 @@ def _reported_pps(samples: List[Dict[str, Any]], ports: List[int],
 
 
 def _validate(spec: CaseSpec, cfg: CaseConfig,
-              gcfg: GlobalConfig) -> List[List[int]]:
+              gcfg: GlobalConfig) -> List[Tuple[str, List[int]]]:
     """Reject configs this case cannot run, before any session is launched.
 
-    Raises ValueError naming the case id and the offending arg group or
-    packet size. Returns the pcie_addrs indices each arg group uses.
+    Case eal_args must not carry their own -a/-w port args: the ports are
+    injected from dut.pcie_addrs (single-port cases take dut.single_port,
+    dual-port cases take both in order). Raises ValueError naming the
+    case id and the offending arg group or packet size. Returns each arg
+    group's (effective eal_args, pcie_addrs indices).
     """
-    group_ports: List[List[int]] = []
+    ports = select_ports(spec.ports, gcfg.dut.pcie_addrs,
+                         gcfg.dut.single_port)
+    groups: List[Tuple[str, List[int]]] = []
     for idx, group in enumerate(cfg.arg_groups):
-        ports = resolve_ports(group.eal_args, gcfg.dut.pcie_addrs)
-        if len(ports) != spec.ports:
+        eal = group.eal_args.strip()
+        if eal.endswith("--"):
+            eal = eal[:-2].rstrip()
+        if mentions_ports(eal):
             raise ValueError(
-                "case %s arg group %d: eal_args uses %d port(s) %s but the "
-                "case needs exactly %d" % (spec.id, idx, len(ports), ports,
-                                           spec.ports))
-        group_ports.append(ports)
+                "case %s arg group %d: eal_args must not contain -a/-w "
+                "port args; ports are injected from dut.pcie_addrs"
+                % (spec.id, idx))
+        groups.append((eal_with_ports(eal, ports, gcfg.dut.pcie_addrs),
+                       ports))
     if spec.tx_side == "dut":
         for size in cfg.packet_sizes:
             if size < TX_SIZE_FLOOR:
@@ -109,7 +117,7 @@ def _validate(spec: CaseSpec, cfg: CaseConfig,
                     "case %s: packet size %d is below the %d-byte txonly "
                     "floor (42B headers + 4B CRC)" % (spec.id, size,
                                                       TX_SIZE_FLOOR))
-    return group_ports
+    return groups
 
 
 def run_case(spec: CaseSpec, cfg: CaseConfig, gcfg: GlobalConfig,
@@ -118,8 +126,8 @@ def run_case(spec: CaseSpec, cfg: CaseConfig, gcfg: GlobalConfig,
              sleep: Callable[[float], None] = time.sleep) -> Dict[str, Any]:
     """Run one case and write artifacts into out_dir. Returns the result dict.
 
-    Raises ValueError from _validate (unknown ports, tx floor).
-    Transport errors propagate as SshError after session cleanup.
+    Raises ValueError from _validate (case eal_args carrying -a/-w, tx
+    floor). Transport errors propagate as SshError after session cleanup.
     """
     out_dir = Path(out_dir)
     writer = ResultWriter(out_dir)
@@ -139,14 +147,13 @@ def run_case(spec: CaseSpec, cfg: CaseConfig, gcfg: GlobalConfig,
     testpmd_bin = gcfg.dut.testpmd_path or "dpdk-testpmd"
 
     for gi, group in enumerate(cfg.arg_groups):
-        ports = group_ports[gi]
+        # ports and the -a args are injected from dut.pcie_addrs by
+        # _validate; group.eal_args never carries them.
+        launch_eal, ports = group_ports[gi]
         # EAL's getopt rejects unknown options, so testpmd app args must
         # follow the "--" separator.
-        eal = group.eal_args.strip()
-        if eal.endswith("--"):
-            eal = eal[:-2].rstrip()
         launch = " ".join(part for part in
-                          (testpmd_bin, eal, "--", group.testpmd_args)
+                          (testpmd_bin, launch_eal, "--", group.testpmd_args)
                           if part)
         print("[%s] group %d/%d: %s" % (spec.id, gi + 1,
                                        len(cfg.arg_groups), launch))

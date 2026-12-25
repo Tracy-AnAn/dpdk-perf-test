@@ -196,6 +196,54 @@ tester:
 """).load_global()
         self.assertIn("pcie_addrs", str(ctx.exception))
 
+    def test_single_port_defaults_to_zero(self):
+        gcfg = TempYaml(VALID_GLOBAL).load_global()
+        self.assertEqual(gcfg.dut.single_port, 0)
+
+    def test_single_port_parsed_when_set(self):
+        gcfg = TempYaml("""
+dut:
+  ip: 1.2.3.4
+  username: root
+  pcie_addrs: ["0000:05:00.0", "0000:06:00.0"]
+  single_port: 1
+tester:
+  ip: 5.6.7.8
+  username: root
+  pktgen_cmd: "./pktgen"
+""").load_global()
+        self.assertEqual(gcfg.dut.single_port, 1)
+
+    def test_single_port_out_of_range_raises(self):
+        with self.assertRaises(ConfigError) as ctx:
+            TempYaml("""
+dut:
+  ip: 1.2.3.4
+  username: root
+  pcie_addrs: ["0000:05:00.0", "0000:06:00.0"]
+  single_port: 2
+tester:
+  ip: 5.6.7.8
+  username: root
+  pktgen_cmd: "./pktgen"
+""").load_global()
+        self.assertIn("single_port", str(ctx.exception))
+
+    def test_single_port_non_integer_raises(self):
+        with self.assertRaises(ConfigError) as ctx:
+            TempYaml("""
+dut:
+  ip: 1.2.3.4
+  username: root
+  pcie_addrs: ["0000:05:00.0", "0000:06:00.0"]
+  single_port: "0"
+tester:
+  ip: 5.6.7.8
+  username: root
+  pktgen_cmd: "./pktgen"
+""").load_global()
+        self.assertIn("single_port", str(ctx.exception))
+
     def test_missing_dut_key_raises(self):
         with self.assertRaises(ConfigError) as ctx:
             TempYaml("""

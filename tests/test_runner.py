@@ -116,7 +116,8 @@ class RunCaseHarness(unittest.TestCase):
         self.addCleanup(redirect.__exit__, None, None, None)
         self.gcfg = GlobalConfig(
             dut=DutConfig(ip="dut-ip", username="root",
-                          pcie_addrs=["0000:05:00.0", "0000:06:00.0"]),
+                          pcie_addrs=["0000:05:00.0", "0000:06:00.0"],
+                          single_port=0),
             tester=TesterConfig(ip="tester-ip", username="root",
                                 pktgen_cmd=PKTGEN_CMD))
         self.dut_ssh = object()
@@ -125,7 +126,7 @@ class RunCaseHarness(unittest.TestCase):
         self.addCleanup(self._tmp.cleanup)
         self.out_dir = Path(self._tmp.name)
 
-    def make_cfg(self, eal="-l 2-3 -n 4 -a 0000:05:00.0", sizes=(64,),
+    def make_cfg(self, eal="-l 2-3 -n 4", sizes=(64,),
                  cmds=(), duration=100, nargs=1):
         return CaseConfig(
             description="fake case",
@@ -337,9 +338,7 @@ class TestDualPortCase(RunCaseHarness):
     def test_both_pktgen_ports_configured(self):
         FakeCliSession.stats_ports = [0, 1]
         spec = CaseSpec(id="case6", fwd_mode="io", tx_side="tester", ports=2)
-        result = self.run_case(
-            spec, self.make_cfg(eal="-l 2-3 -n 4 -a 0000:05:00.0 "
-                               "-a 0000:06:00.0"))
+        result = self.run_case(spec, self.make_cfg())
         self.assertEqual(self.pktgen_sessions[0].commands, [
             "stop 0",
             "stop 1",
@@ -383,6 +382,21 @@ class TestMultipleArgGroups(RunCaseHarness):
         self.assertEqual(self.dut_sessions[1].launch_cmd,
                          "dpdk-testpmd -l 2-3 -n 4 -a 0000:05:00.0 "
                          "-- -i --txd=2048")
+
+    def test_single_port_selection_from_global(self):
+        # dut.single_port picks which pcie_addrs entry single-port cases get
+        spec = CaseSpec(id="case2", fwd_mode="rxonly", tx_side="tester",
+                        ports=1)
+        self.gcfg.dut.single_port = 1
+        self.run_case(spec, self.make_cfg())
+        self.assertEqual(self.dut_sessions[0].launch_cmd,
+                         "dpdk-testpmd -l 2-3 -n 4 -a 0000:06:00.0 -- -i")
+
+    def test_result_json_accumulates_groups(self):
+        spec = CaseSpec(id="case4", fwd_mode="rxonly", tx_side="tester",
+                        ports=1)
+        cfg = self.make_cfg(nargs=2)
+        self.run_case(spec, cfg)
         import json
         saved = json.loads((self.out_dir / "result.json").read_text())
         self.assertEqual(len(saved["groups"]), 2)
@@ -397,14 +411,34 @@ class TestMultipleArgGroups(RunCaseHarness):
 
 class TestValidationGate(RunCaseHarness):
 
-    def test_port_count_mismatch_raises_naming_case_and_group(self):
+    def test_eal_with_port_args_rejected_naming_case_and_group(self):
+        # -a belongs to the framework (injected from dut.pcie_addrs);
+        # a case yaml that still carries it is rejected up front.
         spec = CaseSpec(id="caseX", fwd_mode="io", tx_side="tester", ports=1)
         with self.assertRaises(ValueError) as ctx:
             self.run_case(spec, self.make_cfg(
-                eal="-l 2-3 -n 4 -a 0000:05:00.0 -a 0000:06:00.0"))
+                eal="-l 2-3 -n 4 -a 0000:05:00.0"))
         message = str(ctx.exception)
         self.assertIn("caseX", message)
         self.assertIn("group 0", message)
+        self.assertIn("-a", message)
+
+    def test_single_port_out_of_range_rejected_before_launch(self):
+        spec = CaseSpec(id="caseY", fwd_mode="rxonly", tx_side="tester",
+                        ports=1)
+        self.gcfg.dut.single_port = 5
+        with self.assertRaises(ValueError) as ctx:
+            self.run_case(spec, self.make_cfg())
+        self.assertIn("single_port", str(ctx.exception))
+        self.assertEqual(FakeCliSession.instances, [])
+
+    def test_dual_port_gets_both_addrs_in_order(self):
+        spec = CaseSpec(id="caseZ", fwd_mode="io", tx_side="tester", ports=2)
+        self.run_case(spec, self.make_cfg())
+        self.assertEqual(
+            self.dut_sessions[0].launch_cmd,
+            "dpdk-testpmd -l 2-3 -n 4 -a 0000:05:00.0 -a 0000:06:00.0 "
+            "-- -i")
 
     def test_tx_size_below_floor_raises_naming_case_and_size(self):
         spec = CaseSpec(id="caseY", fwd_mode="txonly", tx_side="dut", ports=1)

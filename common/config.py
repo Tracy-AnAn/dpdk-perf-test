@@ -27,6 +27,8 @@ class DutConfig:
     password: Optional[str] = None      # None -> key-based auth
     testpmd_path: Optional[str] = None  # None -> bare "dpdk-testpmd"
     pcie_addrs: List[str] = field(default_factory=list)
+    # index into pcie_addrs: which port single-port cases (ports=1) use
+    single_port: int = 0
 
 
 @dataclass
@@ -115,7 +117,8 @@ def load_global(path: str) -> GlobalConfig:
         raise ConfigError("'dut' and 'tester' in %s must be mappings" % path)
 
     _forbid_unknown(dut, ["ip", "username", "password", "testpmd_path",
-                          "pcie_addrs"], "dut section of %s" % path)
+                          "pcie_addrs", "single_port"],
+                    "dut section of %s" % path)
     _forbid_unknown(tester, ["ip", "username", "password", "pktgen_cmd"],
                     "tester section of %s" % path)
 
@@ -126,6 +129,14 @@ def load_global(path: str) -> GlobalConfig:
     pcie_addrs = [_as_str(addr, "pcie_addrs", "dut section of %s" % path)
                   for addr in pcie_raw]
 
+    single_port = _as_int(dut.get("single_port", 0), "single_port",
+                          "dut section of %s" % path)
+    if not 0 <= single_port < len(pcie_addrs):
+        raise ConfigError(
+            "key 'single_port' in dut section of %s must be an index into "
+            "pcie_addrs (0..%d), got %d"
+            % (path, len(pcie_addrs) - 1, single_port))
+
     dut_cfg = DutConfig(
         ip=_as_str(_require(dut, "ip", "dut section of %s" % path), "ip",
                    "dut section of %s" % path),
@@ -134,6 +145,7 @@ def load_global(path: str) -> GlobalConfig:
         password=_empty_to_none(dut.get("password")),
         testpmd_path=_empty_to_none(dut.get("testpmd_path")),
         pcie_addrs=pcie_addrs,
+        single_port=single_port,
     )
     tester_cfg = TesterConfig(
         ip=_as_str(_require(tester, "ip", "tester section of %s" % path), "ip",

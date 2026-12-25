@@ -2,7 +2,8 @@ from __future__ import annotations
 
 import unittest
 
-from common.ports import resolve_ports
+from common.ports import eal_with_ports, mentions_ports, resolve_ports, \
+    select_ports
 
 PCIE = ["0000:05:00.0", "0000:06:00.0"]
 
@@ -42,6 +43,36 @@ class TestResolvePorts(unittest.TestCase):
 
     def test_empty_eal_means_all(self):
         self.assertEqual(resolve_ports("", PCIE), [0, 1])
+
+
+class TestPortInjection(unittest.TestCase):
+
+    def test_mentions_ports_detects_all_spellings(self):
+        self.assertTrue(mentions_ports("-a 0000:05:00.0"))
+        self.assertTrue(mentions_ports("-w 0000:05:00.0"))
+        self.assertTrue(mentions_ports("--allow 0000:05:00.0"))
+        self.assertTrue(mentions_ports("--pci-whitelist=0000:05:00.0"))
+        self.assertFalse(mentions_ports("-l 2-3 -n 4"))
+        self.assertFalse(mentions_ports(""))
+
+    def test_select_ports_single_uses_single_port_index(self):
+        self.assertEqual(select_ports(1, PCIE, 0), [0])
+        self.assertEqual(select_ports(1, PCIE, 1), [1])
+
+    def test_select_ports_dual_uses_all_in_order(self):
+        self.assertEqual(select_ports(2, PCIE, 1), [0, 1])
+
+    def test_select_ports_single_out_of_range_raises(self):
+        with self.assertRaises(ValueError) as ctx:
+            select_ports(1, PCIE, 2)
+        self.assertIn("single_port", str(ctx.exception))
+
+    def test_eal_with_ports_appends_a_args(self):
+        self.assertEqual(
+            eal_with_ports("-l 2-3 -n 4", [0, 1], PCIE),
+            "-l 2-3 -n 4 -a 0000:05:00.0 -a 0000:06:00.0")
+        self.assertEqual(eal_with_ports("-l 2-3", [1], PCIE),
+                         "-l 2-3 -a 0000:06:00.0")
 
 
 if __name__ == "__main__":

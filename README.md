@@ -9,7 +9,8 @@
 - DUT：2x25GE 网卡，运行 dpdk-testpmd
 - 仪表 1 口与 DUT 1 口对接，仪表 2 口与 DUT 2 口对接（**仪表端口 i <-> DUT 端口 i**）
 - DUT 端口编号即 `global.yaml` 中 `pcie_addrs` 列表的下标（0、1）
-- 单口用例根据 eal 参数中的 `-a` 地址解析出使用的端口，仪表使用对应端口发包
+- 单口用例使用 `global.yaml` 中 `dut.single_port` 指定的端口，仪表使用对应端口发包
+- case 的 `eal_args` 不写 `-a`；框架按 case 端口数自动注入：单口用 `single_port`，双口按 `pcie_addrs` 顺序
 
 ## 环境与安装
 
@@ -53,7 +54,8 @@ python3 main.py --run --config config/global.yaml --result ./results
 | dut.ip / dut.username | DUT 的 SSH 地址与账号 | 必填 |
 | dut.password | SSH 密码；留空表示使用密钥认证 | 空 |
 | dut.testpmd_path | dpdk-testpmd 可执行程序路径；留空表示直接用 `dpdk-testpmd`（依赖 PATH） | 空 |
-| dut.pcie_addrs | 被测网卡 PCIe 地址列表，必须恰好 2 个，顺序即端口编号 | 必填 |
+| dut.pcie_addrs | 被测网卡 PCIe 地址列表，必须恰好 2 个，顺序即端口编号；case 的 eal_args 不写 `-a`，框架自动注入 | 必填 |
+| dut.single_port | 单口用例（case1/2/3）使用的端口，为 pcie_addrs 的下标 | 0 |
 | tester.ip / tester.username | 仪表服务器的 SSH 地址与账号 | 必填 |
 | tester.password | SSH 密码；留空表示使用密钥认证 | 空 |
 | tester.pktgen_cmd | pktgen 完整启动命令，例如 `./pktgen -l 1-3 -n 4 -- -P -m '[1:2].0, [2:3].1'` | 必填 |
@@ -64,7 +66,7 @@ python3 main.py --run --config config/global.yaml --result ./results
 | --- | --- |
 | description | case 描述（`--list` 显示） |
 | arg_groups | 启动参数组，1..N 组；多组时遍历每组都测一遍 |
-| arg_groups[].eal_args | EAL 参数，如 `-l 2-3 -n 4 -a 0000:05:00.0`；框架据此解析用到的端口 |
+| arg_groups[].eal_args | EAL 参数，如 `-l 0-16 --main-lcore 16`；**不要写 `-a`**，端口由框架按 dut.pcie_addrs 自动注入 |
 | arg_groups[].testpmd_args | testpmd 应用参数，如 `-i --txd=4096 --rxd=4096` |
 | arg_groups[].testpmd_cmds | 可选；testpmd 启动后、设置 fwd 模式前执行的交互命令列表 |
 | duration_sec | 每个包长的持续发包时间（秒），> 0 |

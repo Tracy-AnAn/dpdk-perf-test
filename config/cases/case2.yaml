@@ -1,6 +1,6 @@
 description: 单口txonly性能测试
 arg_groups:
-  - eal_args: "-a 0000:03:00.0 -l 0-16 --main-lcore 16"
+  - eal_args: "-l 0-16 --main-lcore 16"
     testpmd_args: "-i --rxq=8 --txq=8 --nb-cores=16"
     testpmd_cmds: []
 duration_sec: 60
