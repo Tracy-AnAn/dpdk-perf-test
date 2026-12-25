@@ -111,6 +111,7 @@ result/
     │   ├── result.json
     │   ├── summary.md
     │   ├── stats_samples.log
+    │   ├── tester_screen.log   仪表 pktgen 屏幕快照（每个包长一帧）
     │   ├── session_dut.log
     │   └── session_tester.log
     └── case2/
@@ -120,9 +121,10 @@ result/
 | --- | --- |
 | environment.txt | 环境信息，每次运行采集一份：所有配置端口的 `show port info`（驱动/版本）+ 每个网口地址的 `sudo lspci -s <addr> -vvv` 详细 PCI 信息 |
 | report.html | 全部 case 的吞吐曲线与丢包计数图、数据表（含占收包比）；运行结束自动生成，也可手动 `python3 report_html.py <run目录>` |
-| result.json | 完整结果：每组的每个包长 10 次采样计数、由首末计数差算出的收发 pps/Mbit/s、testpmd 自报 pps、fwd stats 与 xstats 解析结果 |
+| result.json | 完整结果：每组的每个包长 10 次采样计数、由首末计数差算出的收发 pps/Mbit/s、testpmd 自报 pps、仪表 pktgen 自报速率（tester 字段，单口/双口 io/rxonly 用例）、fwd stats 与 xstats 解析结果 |
 | summary.md | 汇总表：每组 x 每包长 x 每端口的收/发速率（rx_pps、tx_pps、Mbit/s）、线速百分比，以及 4 个丢包计数（dma_missed / rmac_full / rmac_half / tx_host_drop）；占收包比只在 HTML 报告中 |
 | stats_samples.log | 10 次采样的 `show port stats all` 原始输出 |
+| tester_screen.log | 每个包长采样结束后 `redisplay` 抓取的 pktgen 主屏帧（原始 ANSI 流）；解析出的各口 tx pps 进 result.json 与 HTML 报告的"仪表 tx_pps"列 |
 | session_dut.log / session_tester.log | DUT / 仪表交互会话完整记录 |
 
 速率计算（收发两个方向各自计算、各自显示）：

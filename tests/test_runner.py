@@ -45,6 +45,18 @@ LSPCI_TEXT = """
 02:00.1 Ethernet controller: Device 1da7:2100 (rev 01)
 """
 
+# one pktgen Main Page redraw for two ports, as parse_main_page expects
+TESTER_FRAME = (
+    "\x1b[2J"
+    "\x1b[2;22H   0:P------\x1b[2;46H   1:P------"
+    "\x1b[4;22H            37201000\x1b[5;22H            37202500"
+    "\x1b[6;22H             17856/17856"
+    "\x1b[7;22H          3300000000\x1b[8;22H          3400000000"
+    "\x1b[4;46H            37202000\x1b[5;46H            37201500"
+    "\x1b[6;46H             17855/17855"
+    "\x1b[7;46H          3300000000\x1b[8;46H          3400000000"
+)
+
 
 class FakeSsh(object):
     """exec-only ssh stub: records commands, returns canned lspci output."""
@@ -121,6 +133,10 @@ class FakeCliSession(object):
             if line == "show port xstats all":
                 return XSTATS_TEXT
         return ""
+
+    def cmd_read(self, line, delay=1.0):
+        self.commands.append(line)
+        return TESTER_FRAME
 
     def quit(self, line="quit"):
         self.commands.append(line)
@@ -231,9 +247,22 @@ class TestTesterSideCase(RunCaseHarness):
             "enable 0 range",
             "stop 0",
             "start 0",
+            # tester screen snapshot lands before the ports stop
+            "redisplay",
             "stop 0",
             "quit",
         ])
+
+    def test_tester_tx_pps_recorded(self):
+        # pktgen's own view of the offered load, per tester port
+        tester = self.result["groups"][0]["sizes"][0]["tester"]
+        self.assertEqual(tester["ports"][0]["tx_pps"], 37202500)
+        self.assertEqual(tester["ports"][1]["tx_pps"], 37201500)
+        # raw frame is kept for debugging
+        log = (self.out_dir / "tester_screen.log").read_text(
+            encoding="utf-8")
+        self.assertIn("# tester screen case=case1", log)
+        self.assertIn("\x1b[5;22H", log)
 
     def test_clear_precedes_traffic_start(self):
         pkt = self.pktgen_sessions[0].commands
@@ -331,6 +360,9 @@ class TestDutSideCase(RunCaseHarness):
     def test_no_pktgen_session(self):
         self.assertEqual(len(self.pktgen_sessions), 0)
         self.assertEqual(len(self.dut_sessions), 1)
+        # txonly cases have no tester view to record
+        for size_result in self.result["groups"][0]["sizes"]:
+            self.assertIsNone(size_result["tester"])
 
     def test_txpkts_and_start_stop_per_size(self):
         cmds = self.dut_sessions[0].commands
@@ -390,6 +422,7 @@ class TestDualPortCase(RunCaseHarness):
             "stop 1",
             "start 0",
             "start 1",
+            "redisplay",
             "stop 0",
             "stop 1",
             "quit",

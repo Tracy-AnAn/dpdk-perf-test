@@ -31,6 +31,7 @@ def write_case(run_dir: Path, case_id: str, sizes=(), ports=("0",),
                         "tx_pps": 1000.0 * size, "tx_mbps": 1.0,
                         "tx_line_rate_pct": pct}
                     for p in ports}
+            tester = {"ports": {p: {"tx_pps": 950 * size} for p in ports}}
             xstats = {p: {"rx_good_packets": 1000000,
                           "rx_pkts.nic": 1000000,
                           "rx_dma_missed_pkt": 5 * size,
@@ -38,6 +39,7 @@ def write_case(run_dir: Path, case_id: str, sizes=(), ports=("0",),
                           "pwc_rmac_half_drop": size * 3,
                           "tx_host_drops": size * 7} for p in ports}
             entries.append({"size": size, "rate": rate, "reported_pps": {},
+                            "tester": tester,
                             "xstats": xstats, "samples": []})
         groups.append({"testpmd_args": testpmd_args,
                        "ports": list(ports), "sizes": entries})
@@ -185,8 +187,9 @@ class TestPanels(unittest.TestCase):
         # pps only: Mbit/s columns are not rendered
         self.assertNotIn("<th>rx Mbit/s</th>", html)
         self.assertNotIn("<th>tx Mbit/s</th>", html)
-        # fixture rate pps = 1000 * size: 64 -> 64K, tx mirrors rx here
-        self.assertIn("<td>64K</td>", html)
+        # tester's offered-load view, per port (950 * 64 -> 60.8K)
+        self.assertIn("<th>仪表 tx_pps</th>", html)
+        self.assertIn("<td>60.8K</td>", html)
 
     def test_legacy_rate_rows_render_dash(self):
         # result.json written before the dual-rate change carries a single

@@ -81,6 +81,7 @@ def collect(run_dirs: List[Path]) -> List[Dict[str, Any]]:
                         "ports": ports,
                         "rate": size_entry.get("rate", {}),
                         "reported": size_entry.get("reported_pps", {}),
+                        "tester": size_entry.get("tester") or {},
                         "xstats": size_entry.get("xstats", {}),
                         "samples": size_entry.get("samples", []),
                     })
@@ -388,6 +389,14 @@ def build_html(cases: List[Dict[str, Any]], run_dir: Path) -> str:
             return "<td>%.2f%%</td>" % legacy_value
         return "<td>-</td>"
 
+    def _tester_tx_cell(row, port):
+        # pktgen's own view of what it sent (offered load); recorded for
+        # tester-side cases since the dual-rate change
+        value = ((row.get("tester") or {}).get("ports", {})
+                 .get(str(port), {}).get("tx_pps"))
+        return "<td>%s</td>" % (fmt_compact(value)
+                                if value is not None else "-")
+
     for c in cases:
         # a legacy rate dict carries one direction-aware line_rate_pct;
         # keep it in the column matching the direction the case loads
@@ -398,7 +407,7 @@ def build_html(cases: List[Dict[str, Any]], run_dir: Path) -> str:
                 xs = row["xstats"].get(port, {})
                 denom = rx_pkts_nic(xs)
                 cells_rate = (
-                    "%s%s%s%s"
+                    "%s%s%s%s%s"
                     % (_rate_cell(rate, "rx_pps"),
                        _pct_cell(rate, "rx_line_rate_pct",
                                  rate.get("line_rate_pct")
@@ -406,7 +415,8 @@ def build_html(cases: List[Dict[str, Any]], run_dir: Path) -> str:
                        _rate_cell(rate, "tx_pps"),
                        _pct_cell(rate, "tx_line_rate_pct",
                                  rate.get("line_rate_pct")
-                                 if direction == "tx" else None)))
+                                 if direction == "tx" else None),
+                       _tester_tx_cell(row, port)))
                 rows_th.append(
                     '<tr>%s<td>%d</td><td>%s</td>%s</tr>'
                     % (_key_cells(row, c["title"]), row["size"], esc(port),
@@ -516,7 +526,7 @@ th { color: #666666; font-weight: 600; background: #ffffff; }
 </div>
 <h2>吞吐数据表</h2>
 <table>
-<thead><tr><th>case</th><!--VARIANT_TH--><th>包长 (B)</th><th>口</th><th>rx_pps</th><th>rx 线速%</th><th>tx_pps</th><th>tx 线速%</th></tr></thead>
+<thead><tr><th>case</th><!--VARIANT_TH--><th>包长 (B)</th><th>口</th><th>rx_pps</th><th>rx 线速%</th><th>tx_pps</th><th>tx 线速%</th><th>仪表 tx_pps</th></tr></thead>
 <tbody>
 <!--ROWS_TH-->
 </tbody>

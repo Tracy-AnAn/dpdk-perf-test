@@ -58,6 +58,20 @@ class CliSession(object):
         time.sleep(BLIND_CMD_DELAY)
         return ""
 
+    def cmd_read(self, line: str, delay: float = 1.0) -> str:
+        """Blind-write a command, then drain `delay` seconds of output.
+
+        Shell mode ignores the delay and prompt-syncs as usual. Blind mode
+        has no prompt protocol, so the read window is fixed; used for
+        one-shot screen captures (e.g. pktgen's `redisplay` frame).
+        """
+        if self._chan is None:
+            raise RuntimeError("CliSession not started")
+        if self._mode == "shell":
+            return self._chan.send(line)
+        self._chan.write(line, eol="\r")
+        return self._chan.read_after(delay)
+
     def quit(self, line: str = "quit") -> None:
         """Send the quit command and close the channel (idempotent)."""
         if self._chan is None:

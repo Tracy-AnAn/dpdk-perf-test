@@ -99,6 +99,22 @@ class ShellChannel(object):
                                     self._text()[-500:]))
             time.sleep(self._POLL_INTERVAL)
 
+    def read_after(self, delay: float) -> str:
+        """Keep reading for `delay` seconds; return the fresh output.
+
+        For apps without a line protocol (pktgen's full-screen UI): the
+        caller writes a command, then drains whatever lands in the window.
+        """
+        start_len = len(self._text())
+        deadline = time.monotonic() + float(delay)
+        while time.monotonic() < deadline:
+            if self._chan.recv_ready():
+                self._chunks.append(
+                    self._chan.recv(65536).decode("utf-8", "replace"))
+            else:
+                time.sleep(self._POLL_INTERVAL)
+        return self._text()[start_len:]
+
     def log(self) -> str:
         """Full transcript of everything read since the channel opened."""
         return self._text()

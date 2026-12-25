@@ -14,6 +14,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 from common.cli_session import CliSession
 from common.config import CaseConfig, GlobalConfig
 from common.parser import parse_port_stats, parse_fwd_stats, parse_xstats
+from common.pktgen_screen import parse_main_page
 from common.ports import eal_with_ports, mentions_ports, select_ports
 from common.registry import CaseSpec
 from common.results import DROP_COUNTERS, ResultWriter, line_rate_pct
@@ -348,9 +349,19 @@ def _run_one_size(spec: CaseSpec, dut_sess: Any, pktgen_sess: Any,
         if k < SAMPLE_COUNT - 1:
             sleep(interval)
 
+    tester_stats: Optional[Dict[str, Any]] = None
     if spec.tx_side == "dut":
         dut_sess.cmd("stop")
     else:
+        # snapshot the tester's own view while traffic still runs: force
+        # one clean repaint and read the painted Main Page (per-port
+        # pps/pkts) so the offered load is recorded beside the DUT numbers
+        frame = pktgen_sess.cmd_read("redisplay", delay=1.0)
+        tester_stats = parse_main_page(frame)
+        writer.append_text(
+            "# tester screen case=%s group=%d/%d size=%d\n%s\n"
+            % (spec.id, gi, n_groups, size, frame),
+            "tester_screen.log")
         for port in ports:
             pktgen_sess.cmd("stop %d" % port)
 
@@ -362,6 +373,7 @@ def _run_one_size(spec: CaseSpec, dut_sess: Any, pktgen_sess: Any,
         "samples": samples,
         "rate": _rates(samples, ports, size),
         "reported_pps": _reported_pps(samples, ports, spec.tx_side),
+        "tester": tester_stats,
         "fwd_stats": fwd_stats,
         "xstats": xstats,
     }
