@@ -86,24 +86,44 @@ def _reported_pps(samples: List[Dict[str, Any]], ports: List[int],
     return out
 
 
-def _collect_environment(spec: CaseSpec, dut_sess: Any, ports: List[int],
-                         dut_ssh: Any) -> str:
-    """Snapshot the bench environment for one case.
+def collect_environment(gcfg: GlobalConfig, dut_ssh: Any,
+                        out_path: Path) -> None:
+    """One environment snapshot per run, written to the run directory.
 
-    `show port info <port>` for every port the case runs on (driver,
-    firmware/host-side version info) plus the host PCI tree via
-    `lspci -nn`. Written once per arg group into environment.txt.
+    Version info (`show port info`) needs a testpmd console, so a short
+    dedicated session is launched with every configured port attached —
+    independent of whichever case runs first. PCI detail comes from
+    `lspci -s <addr> -vvv` per configured address via plain exec.
     """
-    parts = ["# environment for %s collected %s"
-             % (spec.id, datetime.datetime.now().isoformat(timespec="seconds"))]
-    for port in ports:
+    addrs = gcfg.dut.pcie_addrs
+    ports = list(range(len(addrs)))
+    parts = ["# environment collected %s"
+             % datetime.datetime.now().isoformat(timespec="seconds")]
+    testpmd_bin = gcfg.dut.testpmd_path or "dpdk-testpmd"
+    launch = " ".join(part for part in
+                      (testpmd_bin,
+                       " ".join("-a %s" % a for a in addrs),
+                       "--", "-i")
+                      if part)
+    sess = CliSession(dut_ssh, launch, TESTPMD_PROMPT)
+    try:
+        sess.start()
+        for port in ports:
+            parts.append("")
+            parts.append("$ show port info %d" % port)
+            parts.append(sess.cmd("show port info %d" % port).strip())
+    finally:
+        sess.quit()
+        try:
+            dut_ssh.exec("sudo -n pkill -x dpdk-testpmd; true", timeout=10)
+        except Exception:
+            pass
+    for addr in addrs:
         parts.append("")
-        parts.append("$ show port info %d" % port)
-        parts.append(dut_sess.cmd("show port info %d" % port).strip())
-    parts.append("")
-    parts.append("$ lspci -nn")
-    parts.append(dut_ssh.exec("lspci -nn", timeout=30).strip())
-    return "\n".join(parts) + "\n"
+        parts.append("$ lspci -s %s -vvv" % addr)
+        parts.append(dut_ssh.exec("lspci -s %s -vvv" % addr,
+                                  timeout=60).strip())
+    Path(out_path).write_text("\n".join(parts) + "\n", encoding="utf-8")
 
 
 def _validate(spec: CaseSpec, cfg: CaseConfig,
@@ -193,11 +213,6 @@ def run_case(spec: CaseSpec, cfg: CaseConfig, gcfg: GlobalConfig,
         }
         try:
             dut_sess.start()
-            # record the environment first: even a later failure keeps
-            # a valid environment.txt next to the results
-            writer.append_text(
-                _collect_environment(spec, dut_sess, ports, dut_ssh),
-                "environment.txt")
             for line in group.testpmd_cmds:
                 dut_sess.cmd(line)
             dut_sess.cmd("set fwd %s" % spec.fwd_mode)

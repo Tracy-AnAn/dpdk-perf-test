@@ -105,6 +105,7 @@ result.json 的 `settle_samples`，可用于查看爬坡过程。
 ```
 result/
 └── 20261223-184549/        本次运行的时间戳
+    ├── environment.txt     环境信息，每次运行一份（与 case 无关）
     ├── case1/              每个 case 一个目录
     │   ├── result.json
     │   ├── summary.md
@@ -116,6 +117,7 @@ result/
 
 | 文件 | 内容 |
 | --- | --- |
+| environment.txt | 环境信息，每次运行采集一份：所有配置端口的 `show port info`（驱动/版本）+ 每个网口地址的 `lspci -s <addr> -vvv` 详细 PCI 信息 |
 | result.json | 完整结果：每组的每个包长 10 次采样计数、由首末计数差算出的 pps/Mbit/s、testpmd 自报 pps、fwd stats 与 xstats 解析结果 |
 | summary.md | 汇总表：每组 x 每包长 x 每端口的 pps、Mbit/s、线速百分比 |
 | stats_samples.log | 10 次采样的 `show port stats all` 原始输出 |

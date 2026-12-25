@@ -10,7 +10,7 @@ from unittest import mock
 from common.config import ArgGroup, CaseConfig, DutConfig, GlobalConfig, \
     TesterConfig
 from common.registry import CaseSpec
-from common.runner import run_case
+from common.runner import collect_environment, run_case
 
 # Canned DPDK-format outputs the fake DUT returns.
 FWD_TEXT = """
@@ -209,7 +209,6 @@ class TestTesterSideCase(RunCaseHarness):
 
     def test_dut_command_stream(self):
         self.assertEqual(self.dut_sessions[0].commands, [
-            "show port info 0",
             "set fwd rxonly",
             "start",
             "clear port stats all",
@@ -219,15 +218,6 @@ class TestTesterSideCase(RunCaseHarness):
             "show port xstats all",
             "quit",
         ])
-
-    def test_environment_file_written(self):
-        text = (self.out_dir / "environment.txt").read_text(encoding="utf-8")
-        self.assertIn("$ show port info 0", text)
-        self.assertIn("Driver name: xq210a_ibp", text)
-        self.assertIn("$ lspci -nn", text)
-        self.assertIn("02:00.0 Ethernet controller", text)
-        # lspci ran through the plain ssh exec channel, not the console
-        self.assertIn("lspci -nn", self.dut_ssh.execs)
 
     def test_pktgen_command_stream(self):
         self.assertEqual(self.pktgen_sessions[0].commands, [
@@ -338,9 +328,7 @@ class TestDutSideCase(RunCaseHarness):
 
     def test_txpkts_and_start_stop_per_size(self):
         cmds = self.dut_sessions[0].commands
-        self.assertEqual(cmds[0], "show port info 0")
-        self.assertEqual(cmds[1], "set fwd txonly")
-        cmds = cmds[1:]
+        self.assertEqual(cmds[0], "set fwd txonly")
         for size, txpkts in ((64, 60), (128, 124)):
             clear = cmds.index("clear port stats all")
             window = [cmds[i] for i in range(clear, clear + 4)]
@@ -404,12 +392,41 @@ class TestDualPortCase(RunCaseHarness):
         rate = result["groups"][0]["sizes"][0]["rate"]
         self.assertAlmostEqual(rate["0"]["pps"], 100.0, places=6)
         self.assertAlmostEqual(rate["1"]["pps"], 100.0, places=6)
-        # environment snapshot covers both ports the case runs on
-        dut_cmds = self.dut_sessions[0].commands[:2]
-        self.assertEqual(dut_cmds, ["show port info 0", "show port info 1"])
-        text = (self.out_dir / "environment.txt").read_text(encoding="utf-8")
-        self.assertIn("$ show port info 0", text)
-        self.assertIn("$ show port info 1", text)
+
+
+class TestCollectEnvironment(RunCaseHarness):
+    """Run-level environment snapshot: once per run, not per case."""
+
+    def test_writes_env_with_port_info_and_detailed_pci(self):
+        out = self.out_dir / "environment.txt"
+        collect_environment(self.gcfg, self.dut_ssh, out)
+        text = out.read_text(encoding="utf-8")
+        # show port info first, for every configured port
+        self.assertLess(text.index("$ show port info 0"),
+                        text.index("$ show port info 1"))
+        self.assertIn("Driver name: xq210a_ibp", text)
+        # then detailed lspci per configured address
+        self.assertIn("$ lspci -s 0000:05:00.0 -vvv", text)
+        self.assertIn("$ lspci -s 0000:06:00.0 -vvv", text)
+        self.assertIn("02:00.0 Ethernet controller", text)
+        # lspci went through the plain exec channel; the session's pkill
+        # cleanup runs first (it belongs to quit, not to lspci)
+        self.assertEqual(self.dut_ssh.execs[1:3],
+                         ["lspci -s 0000:05:00.0 -vvv",
+                          "lspci -s 0000:06:00.0 -vvv"])
+        self.assertIn("pkill", self.dut_ssh.execs[0])
+        # dedicated session queried both ports, then quit
+        sess = self.dut_sessions[0]
+        self.assertIn("show port info 0", sess.commands)
+        self.assertIn("show port info 1", sess.commands)
+        self.assertEqual(sess.commands[-1], "quit")
+
+    def test_launch_attaches_all_configured_ports(self):
+        collect_environment(self.gcfg, self.dut_ssh,
+                            self.out_dir / "environment.txt")
+        self.assertEqual(
+            self.dut_sessions[0].launch_cmd,
+            "dpdk-testpmd -a 0000:05:00.0 -a 0000:06:00.0 -- -i")
 
 
 class TestMultipleArgGroups(RunCaseHarness):
@@ -449,10 +466,8 @@ class TestMultipleArgGroups(RunCaseHarness):
         spec = CaseSpec(id="case3", fwd_mode="io", tx_side="tester", ports=1)
         self.run_case(spec, self.make_cfg(cmds=("set nbcores 2",)))
         cmds = self.dut_sessions[0].commands
-        # environment snapshot precedes everything
-        self.assertEqual(cmds[0], "show port info 0")
-        self.assertEqual(cmds[1], "set nbcores 2")
-        self.assertEqual(cmds[2], "set fwd io")
+        self.assertEqual(cmds[0], "set nbcores 2")
+        self.assertEqual(cmds[1], "set fwd io")
 
 
 class TestValidationGate(RunCaseHarness):

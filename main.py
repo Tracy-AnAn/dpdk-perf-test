@@ -58,7 +58,7 @@ def cmd_run(ids, result_root: str, config_path: str) -> int:
         return 1
 
     try:
-        from common.runner import run_case
+        from common.runner import collect_environment, run_case
         from common.ssh import SshClient, SshError
     except ImportError as exc:
         print("ERROR: missing dependency: %s "
@@ -89,6 +89,9 @@ def cmd_run(ids, result_root: str, config_path: str) -> int:
             return 1
 
         run_dir.mkdir(parents=True, exist_ok=True)
+        env_path = run_dir / "environment.txt"
+        print("[env] collecting environment info -> %s" % env_path)
+        collect_environment(gcfg, dut, env_path)
         for case_id in selected:
             spec = get_case(case_id)
             try:
