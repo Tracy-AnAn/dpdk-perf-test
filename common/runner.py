@@ -127,9 +127,12 @@ def collect_environment(gcfg: GlobalConfig, dut_ssh: Any,
             pass
     for addr in addrs:
         parts.append("")
-        parts.append("$ lspci -s %s -vvv" % addr)
-        parts.append(dut_ssh.exec("lspci -s %s -vvv" % addr,
-                                  timeout=60).strip())
+        # -vvv Capabilities need root; fall back to plain lspci (same
+        # output minus Capabilities) when no NOPASSWD is configured
+        cmd = ("sudo -n lspci -s %s -vvv 2>/dev/null"
+               " || lspci -s %s -vvv" % (addr, addr))
+        parts.append("$ %s" % cmd)
+        parts.append(dut_ssh.exec(cmd, timeout=60).strip())
     Path(out_path).write_text("\n".join(parts) + "\n", encoding="utf-8")
 
 

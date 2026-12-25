@@ -413,14 +413,17 @@ class TestCollectEnvironment(RunCaseHarness):
                         text.index("$ show port info 1"))
         self.assertIn("Driver name: xq210a_ibp", text)
         # then detailed lspci per configured address
-        self.assertIn("$ lspci -s 0000:05:00.0 -vvv", text)
-        self.assertIn("$ lspci -s 0000:06:00.0 -vvv", text)
+        self.assertIn("$ sudo -n lspci -s 0000:05:00.0 -vvv", text)
+        self.assertIn("$ sudo -n lspci -s 0000:06:00.0 -vvv", text)
         self.assertIn("02:00.0 Ethernet controller", text)
-        # lspci went through the plain exec channel; the session's pkill
-        # cleanup runs first (it belongs to quit, not to lspci)
-        self.assertEqual(self.dut_ssh.execs[1:3],
-                         ["lspci -s 0000:05:00.0 -vvv",
-                          "lspci -s 0000:06:00.0 -vvv"])
+        # lspci went through the plain exec channel with sudo + fallback;
+        # the session's pkill cleanup runs first (it belongs to quit)
+        self.assertEqual(
+            self.dut_ssh.execs[1:3],
+            ["sudo -n lspci -s 0000:05:00.0 -vvv 2>/dev/null"
+             " || lspci -s 0000:05:00.0 -vvv",
+             "sudo -n lspci -s 0000:06:00.0 -vvv 2>/dev/null"
+             " || lspci -s 0000:06:00.0 -vvv"])
         self.assertIn("pkill", self.dut_ssh.execs[0])
         # dedicated session queried both ports, then quit
         sess = self.dut_sessions[0]
