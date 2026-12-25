@@ -239,6 +239,7 @@ class TestTesterSideCase(RunCaseHarness):
     def test_pktgen_command_stream(self):
         self.assertEqual(self.pktgen_sessions[0].commands, [
             "stop 0",
+            "set 0 tx_cycles 0",
             "range 0 size start 64",
             "range 0 size min 64",
             "range 0 size max 64",
@@ -406,6 +407,8 @@ class TestDualPortCase(RunCaseHarness):
         self.assertEqual(self.pktgen_sessions[0].commands, [
             "stop 0",
             "stop 1",
+            "set 0 tx_cycles 0",
+            "set 1 tx_cycles 0",
             "range 0 size start 64",
             "range 0 size min 64",
             "range 0 size max 64",

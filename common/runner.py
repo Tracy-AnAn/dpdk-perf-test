@@ -235,6 +235,11 @@ def run_case(spec: CaseSpec, cfg: CaseConfig, gcfg: GlobalConfig,
                 # defensive: make sure every used port starts stopped
                 for port in ports:
                     pktgen_sess.cmd("stop %d" % port)
+                # kill TX pacing: pktgen derives tx_cycles from burst count
+                # x cycles-per-burst at startup and gates every TX burst on
+                # it (pktgen.c tx_next_cycle); 0 means send at full speed
+                for port in ports:
+                    pktgen_sess.cmd("set %d tx_cycles 0" % port)
 
             for size in cfg.packet_sizes:
                 size_result = _run_one_size(
