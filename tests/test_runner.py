@@ -359,11 +359,10 @@ class TestDutSideCase(RunCaseHarness):
         # xstats are keyed by int port; a str lookup here silently zeroes
         # the drop columns (real regression seen on the bench).
         summary = (self.out_dir / "summary.md").read_text(encoding="utf-8")
-        # 100/2000000 = 0.0050%, 200/2000000 = 0.0100%,
-        # 0 -> 0.0000%, 400/2000000 = 0.0200%
-        self.assertIn("| 100 | 200 | 0 | 400 "
-                      "| 0.0050% | 0.0100% | 0.0000% | 0.0200% |", summary)
-        self.assertNotIn("| 0 | 0 | 0 | 0 | - | - | - | - |", summary)
+        # counter values only; the ratios live in the HTML report
+        self.assertIn("| 100 | 200 | 0 | 400 |", summary)
+        self.assertNotIn("0.0100%", summary)
+        self.assertNotIn("0.0200%", summary)
 
 
 class TestDualPortCase(RunCaseHarness):

@@ -71,9 +71,8 @@ class ResultWriter(object):
         groups_summary rows: {"group": int, "size": int, "port": int,
         "rx_pps"/"rx_mbps"/"tx_pps"/"tx_mbps"/"rx_line_rate_pct"/
         "tx_line_rate_pct": float, plus optional per-port drop counters
-        keyed by the DROP_COUNTERS fields and the "rx_pkts_nic"
-        denominator}. Drop ratios are counter / rx_pkts.nic, computed
-        here.
+        keyed by the DROP_COUNTERS fields}. Drop ratios vs rx_pkts.nic
+        live only in the HTML report.
         """
         path = Path(path)
         lines = [
@@ -83,37 +82,26 @@ class ResultWriter(object):
             "",
             "| group | size (B) | port | rx_pps | rx Mbit/s | rx 线速% | "
             "tx_pps | tx Mbit/s | tx 线速% | dma_missed | rmac_full | "
-            "rmac_half | tx_host_drop | dma% | rmac_full% | rmac_half% | "
-            "tx_host_drop% |",
-            "|" + "---:|" * 17,
+            "rmac_half | tx_host_drop |",
+            "|" + "---:|" * 13,
         ]
         for row in groups_summary:
-            denom = row.get("rx_pkts_nic", 0) or 0
-            ratio_cells = []
-            for _xkey, row_key, _short in DROP_COUNTERS:
-                value = row.get(row_key, 0) or 0
-                ratio = (value / denom * 100.0) if denom else None
-                ratio_cells.append("%.4f%%" % ratio if ratio is not None
-                                   else "-")
             lines.append(
                 "| %d | %d | %d | %.2f | %.3f | %.4f | %.2f | %.3f "
-                "| %.4f | %d | %d | %d | %d | %s | %s | %s | %s |"
+                "| %.4f | %d | %d | %d | %d |"
                 % (row["group"], row["size"], row["port"],
                    row["rx_pps"], row["rx_mbps"], row["rx_line_rate_pct"],
                    row["tx_pps"], row["tx_mbps"], row["tx_line_rate_pct"],
                    row.get("dma_missed_pkt", 0) or 0,
                    row.get("rmac_full_drop", 0) or 0,
                    row.get("rmac_half_drop", 0) or 0,
-                   row.get("tx_host_drops", 0) or 0,
-                   ratio_cells[0], ratio_cells[1], ratio_cells[2],
-                   ratio_cells[3]))
+                   row.get("tx_host_drops", 0) or 0))
         lines.append("")
         lines.append("- line rate denominator: 25 Gbit/s (25GE)，"
                      "收发各自按该方向速率计算")
         lines.append("- wire bytes per packet: size + 20 "
                      "(8B preamble/SFD + 12B inter-frame gap)")
-        lines.append("- 丢包率分母: rx_pkts.nic（NIC 层总收包）；"
-                     "txonly 用例 NIC 不收包，比例列显示 -")
+        lines.append("- 丢包计数占收包比（分母 rx_pkts.nic）见 HTML 报告")
         path.parent.mkdir(parents=True, exist_ok=True)
         with open(path, "w", encoding="utf-8") as fh:
             fh.write("\n".join(lines) + "\n")

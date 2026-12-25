@@ -106,6 +106,7 @@ result.json 的 `settle_samples`，可用于查看爬坡过程。
 result/
 └── 20261223-184549/        本次运行的时间戳
     ├── environment.txt     环境信息，每次运行一份（与 case 无关）
+    ├── report.html         运行结束自动生成的 HTML 图表报告
     ├── case1/              每个 case 一个目录
     │   ├── result.json
     │   ├── summary.md
@@ -117,9 +118,10 @@ result/
 
 | 文件 | 内容 |
 | --- | --- |
-| environment.txt | 环境信息，每次运行采集一份：所有配置端口的 `show port info`（驱动/版本）+ 每个网口地址的 `lspci -s <addr> -vvv` 详细 PCI 信息 |
-| result.json | 完整结果：每组的每个包长 10 次采样计数、由首末计数差算出的 pps/Mbit/s、testpmd 自报 pps、fwd stats 与 xstats 解析结果 |
-| summary.md | 汇总表：每组 x 每包长 x 每端口的收/发速率（rx_pps、tx_pps、Mbit/s）、线速百分比，以及 4 个丢包计数（dma_missed / rmac_full / rmac_half / tx_host_drop）及其占收包比 |
+| environment.txt | 环境信息，每次运行采集一份：所有配置端口的 `show port info`（驱动/版本）+ 每个网口地址的 `sudo lspci -s <addr> -vvv` 详细 PCI 信息 |
+| report.html | 全部 case 的吞吐曲线与丢包计数图、数据表（含占收包比）；运行结束自动生成，也可手动 `python3 report_html.py <run目录>` |
+| result.json | 完整结果：每组的每个包长 10 次采样计数、由首末计数差算出的收发 pps/Mbit/s、testpmd 自报 pps、fwd stats 与 xstats 解析结果 |
+| summary.md | 汇总表：每组 x 每包长 x 每端口的收/发速率（rx_pps、tx_pps、Mbit/s）、线速百分比，以及 4 个丢包计数（dma_missed / rmac_full / rmac_half / tx_host_drop）；占收包比只在 HTML 报告中 |
 | stats_samples.log | 10 次采样的 `show port stats all` 原始输出 |
 | session_dut.log / session_tester.log | DUT / 仪表交互会话完整记录 |
 

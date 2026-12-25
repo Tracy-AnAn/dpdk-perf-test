@@ -40,6 +40,25 @@ def cmd_list() -> int:
     return 0
 
 
+def _generate_report(run_dir: Path) -> None:
+    """Auto-render report.html for the run directory, best effort.
+
+    Runs after the case loop (and even when a case failed midway, since
+    result.json is written incrementally per arg group). A generation
+    failure is a warning, never a failed run.
+    """
+    if not run_dir.is_dir():
+        return
+    try:
+        from report_html import main as report_main
+        out = run_dir / "report.html"
+        if report_main([str(run_dir), "-o", str(out)]) == 0:
+            print("report: %s" % out)
+    except Exception as exc:
+        print("WARN: html report generation failed: %s" % exc,
+              file=sys.stderr)
+
+
 def cmd_run(ids, result_root: str, config_path: str) -> int:
     valid = all_cases()
     pairs = [(i, "case" + i if i.isdigit() else i) for i in ids]
@@ -110,6 +129,7 @@ def cmd_run(ids, result_root: str, config_path: str) -> int:
     finally:
         dut.close()
         tester.close()
+        _generate_report(run_dir)
 
     print("")
     print("==== run summary ====")

@@ -72,22 +72,21 @@ class TestResultWriter(unittest.TestCase):
         text = path.read_text(encoding="utf-8")
         self.assertIn("单口io性能测试", text)
         self.assertIn("| 1 | 64 | 0 | 1488095.00 | 761.184 | 4.0000 "
-                      "| 1488095.00 | 761.184 | 4.0000 |", text)
+                      "| 1488095.00 | 761.184 | 4.0000 "
+                      "| 5 | 10 | 0 | 0 |", text)
         self.assertIn("25 Gbit/s", text)
-        # drop counters and ratios vs rx_pkts.nic: 5/1e6 = 0.0005%,
-        # 10/1e6 = 0.0010%, zeros -> 0.0000%
-        self.assertIn("| 5 | 10 | 0 | 0 "
-                      "| 0.0005% | 0.0010% | 0.0000% | 0.0000% |", text)
-        self.assertIn("丢包率分母: rx_pkts.nic", text)
+        # ratios vs rx_pkts.nic live only in the HTML report
+        self.assertNotIn("0.0005%", text)
+        self.assertIn("见 HTML 报告", text)
 
-    def test_write_summary_without_counters_renders_dash(self):
+    def test_write_summary_without_counters_zero_fills(self):
         path = self.writer.write_summary(
             "case1", "单口rxonly性能测试",
             [{"group": 1, "size": 64, "port": 0,
               "rx_pps": 100.0, "rx_mbps": 1.0, "rx_line_rate_pct": 0.336,
               "tx_pps": 0.0, "tx_mbps": 0.0, "tx_line_rate_pct": 0.0}],
             self.case_dir / "summary.md")
-        self.assertIn("| 0 | 0 | 0 | 0 | - | - | - | - |",
+        self.assertIn("| 0.0000 | 0 | 0 | 0 | 0 |",
                       path.read_text(encoding="utf-8"))
 
 
