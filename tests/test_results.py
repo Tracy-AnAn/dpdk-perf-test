@@ -4,7 +4,22 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from common.results import ResultWriter, line_rate_pct
+from common.results import ResultWriter, line_rate_pct, rx_pkts_nic
+
+
+class TestRxPktsNic(unittest.TestCase):
+    """Denominator key spellings: xq210a vs xq2107."""
+
+    def test_xq210a_primary_key(self):
+        self.assertEqual(rx_pkts_nic({"rx_pkts.nic": 5}), 5)
+
+    def test_xq2107_renamed_key(self):
+        self.assertEqual(rx_pkts_nic({"rx_pkt.nic": 7}), 7)
+        self.assertEqual(rx_pkts_nic({"rx_pktok.nic": 9}), 9)
+
+    def test_missing_or_zero_yields_zero(self):
+        self.assertEqual(rx_pkts_nic({}), 0)
+        self.assertEqual(rx_pkts_nic({"rx_pkts.nic": 0, "rx_pkt.nic": 3}), 3)
 
 
 class TestLineRateMath(unittest.TestCase):

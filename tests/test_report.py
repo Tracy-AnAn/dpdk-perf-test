@@ -32,6 +32,7 @@ def write_case(run_dir: Path, case_id: str, sizes=(), ports=("0",),
                         "tx_line_rate_pct": pct}
                     for p in ports}
             xstats = {p: {"rx_good_packets": 1000000,
+                          "rx_pkts.nic": 1000000,
                           "rx_dma_missed_pkt": 5 * size,
                           "pwc_rmac_full_drop": size * 10,
                           "pwc_rmac_half_drop": size * 3,
@@ -158,6 +159,22 @@ class TestPanels(unittest.TestCase):
         svg = drop_panel(self.case)
         self.assertNotIn('class="bar"', svg)
         self.assertIn("丢包计数均为 0", svg)
+
+    def test_drop_table_tx_host_drop_has_no_ratio(self):
+        html = build_html([self.case], self.run_dir)
+        self.assertIn("<th>tx_host_drop</th>", html)
+        self.assertNotIn("<th>tx_host_drop 占收包比</th>", html)
+        self.assertIn("<th>dma_missed 占收包比</th>", html)
+
+    def test_drop_table_ratio_uses_xq2107_denominator_key(self):
+        # xq2107 spells the receive total rx_pkt.nic, not rx_pkts.nic
+        for row in self.case["sizes"]:
+            for port in row["ports"]:
+                xs = row["xstats"][port]
+                xs["rx_pkt.nic"] = xs.pop("rx_pkts.nic")
+        html = build_html([self.case], self.run_dir)
+        # fixture: dma_missed 5*64=320 per port, denom 1e6 -> 0.0320%
+        self.assertIn("<td>0.0320%</td>", html)
 
     def test_throughput_table_shows_rx_and_tx_rates(self):
         html = build_html([self.case], self.run_dir)

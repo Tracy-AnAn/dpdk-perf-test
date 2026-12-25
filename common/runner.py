@@ -16,8 +16,7 @@ from common.config import CaseConfig, GlobalConfig
 from common.parser import parse_port_stats, parse_fwd_stats, parse_xstats
 from common.ports import eal_with_ports, mentions_ports, select_ports
 from common.registry import CaseSpec
-from common.results import DROP_COUNTERS, RX_PKTS_NIC_KEY, ResultWriter, \
-    line_rate_pct
+from common.results import DROP_COUNTERS, ResultWriter, line_rate_pct
 
 SAMPLE_COUNT = 10
 SETTLE_SEC = 30.0     # warm-up window before the official sampling
@@ -255,7 +254,6 @@ def run_case(spec: CaseSpec, cfg: CaseConfig, gcfg: GlobalConfig,
                         "tx_mbps": rate[key]["tx_mbps"],
                         "rx_line_rate_pct": rate[key]["rx_line_rate_pct"],
                         "tx_line_rate_pct": rate[key]["tx_line_rate_pct"],
-                        "rx_pkts_nic": xs.get(RX_PKTS_NIC_KEY, 0) or 0,
                     }
                     for xkey, row_key, _short in DROP_COUNTERS:
                         row[row_key] = xs.get(xkey, 0) or 0

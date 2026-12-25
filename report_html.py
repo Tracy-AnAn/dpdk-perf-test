@@ -20,7 +20,8 @@ from pathlib import Path
 from typing import Any, Dict, List
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from common.results import DROP_COUNTERS, RX_PKTS_NIC_KEY  # noqa: E402
+from common.results import DROP_COUNTERS, RATIO_COUNTERS, rx_pkts_nic  \
+    # noqa: E402
 
 CASE_TITLES = {
     "case1": "case1 单口rxonly",
@@ -395,7 +396,7 @@ def build_html(cases: List[Dict[str, Any]], run_dir: Path) -> str:
             for port in row["ports"]:
                 rate = row["rate"].get(port, {})
                 xs = row["xstats"].get(port, {})
-                denom = xs.get(RX_PKTS_NIC_KEY, 0) or 0
+                denom = rx_pkts_nic(xs)
                 cells_rate = (
                     "%s%s%s%s"
                     % (_rate_cell(rate, "rx_pps"),
@@ -413,19 +414,26 @@ def build_html(cases: List[Dict[str, Any]], run_dir: Path) -> str:
                 cells_drop = []
                 for key, _field, _short in DROP_COUNTERS:
                     value = xs.get(key, 0) or 0
-                    ratio = (value / denom * 100.0) if denom else None
-                    ratio_text = ("%.4f%%" % ratio) if ratio is not None \
-                        else "-"
-                    cells_drop.append("<td>%s</td><td>%s</td>"
-                                      % (fmt_compact(value), ratio_text))
+                    if key in RATIO_COUNTERS:
+                        ratio = (value / denom * 100.0) if denom else None
+                        ratio_text = ("%.4f%%" % ratio) if ratio is not None \
+                            else "-"
+                        cells_drop.append("<td>%s</td><td>%s</td>"
+                                          % (fmt_compact(value), ratio_text))
+                    else:
+                        # tx-side drops have no ratio vs a receive total
+                        cells_drop.append("<td>%s</td>"
+                                          % fmt_compact(value))
                 rows_drop.append(
                     '<tr>%s<td>%d</td><td>%s</td>%s</tr>'
                     % (_key_cells(row, c["title"]), row["size"], esc(port),
                        "".join(cells_drop)))
 
-    drop_head = "".join("<th>%s</th><th>%s 占收包比</th>"
-                        % (esc(short), esc(short))
-                        for _key, _field, short in DROP_COUNTERS)
+    drop_head = "".join(
+        "<th>%s</th>%s" % (esc(short),
+                           ("<th>%s 占收包比</th>" % esc(short))
+                           if key in RATIO_COUNTERS else "")
+        for key, _field, short in DROP_COUNTERS)
     html = TEMPLATE
     html = html.replace("/*TITLE*/", "dpdk_perf_test 结果汇总 %s"
                         % esc(run_dir.name))
@@ -514,7 +522,7 @@ th { color: #666666; font-weight: 600; background: #ffffff; }
 </tbody>
 </table>
 <h2>丢包计数数据表</h2>
-<p class="note">占收包比 = 计数值 / rx_pkts.nic（NIC 层总收包，同窗口同端口）。</p>
+<p class="note">占收包比 = 计数值 / NIC 层总收包（rx_pkts.nic 或 rx_pkt.nic，同窗口同端口）；tx_host_drop 为发方向计数，无占收包比。</p>
 <table>
 <thead><tr><th>case</th><!--VARIANT_TH--><th>包长 (B)</th><th>口</th><!--DROP_HEAD--></tr></thead>
 <tbody>

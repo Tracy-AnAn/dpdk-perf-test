@@ -28,6 +28,23 @@ DROP_COUNTERS = (
     ("tx_host_drops", "tx_host_drops", "tx_host_drop"),
 )
 RX_PKTS_NIC_KEY = "rx_pkts.nic"
+# NIC-layer receive-total key spellings differ per NIC generation:
+# xq210a exposes rx_pkts.nic, xq2107 spells it rx_pkt.nic (with
+# rx_pktok.nic as the good-packets variant).
+RX_PKTS_NIC_KEYS = ("rx_pkts.nic", "rx_pkt.nic", "rx_pktok.nic")
+# drop counters that get a ratio vs the receive total; tx_host_drops is
+# tx-side and has no meaningful ratio against a receive denominator
+RATIO_COUNTERS = ("rx_dma_missed_pkt", "pwc_rmac_full_drop",
+                  "pwc_rmac_half_drop")
+
+
+def rx_pkts_nic(xstats: Dict[str, Any]) -> int:
+    """NIC-layer total received packets for any supported key spelling."""
+    for key in RX_PKTS_NIC_KEYS:
+        value = xstats.get(key)
+        if value:
+            return int(value)
+    return 0
 
 
 def line_rate_pct(pps: float, packet_size: int) -> float:
@@ -101,7 +118,8 @@ class ResultWriter(object):
                      "收发各自按该方向速率计算")
         lines.append("- wire bytes per packet: size + 20 "
                      "(8B preamble/SFD + 12B inter-frame gap)")
-        lines.append("- 丢包计数占收包比（分母 rx_pkts.nic）见 HTML 报告")
+        lines.append("- 丢包计数占收包比（分母 rx_pkts.nic，xq2107 为 "
+                     "rx_pkt.nic）见 HTML 报告")
         path.parent.mkdir(parents=True, exist_ok=True)
         with open(path, "w", encoding="utf-8") as fh:
             fh.write("\n".join(lines) + "\n")
