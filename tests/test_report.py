@@ -25,9 +25,11 @@ def write_case(run_dir: Path, case_id: str, sizes=(), ports=("0",),
     for testpmd_args, group_sizes in groups_spec:
         entries = []
         for size in group_sizes:
+            pct = min(size / 20.0, 100.0)
             rate = {p: {"rx_pps": 1000.0 * size, "rx_mbps": 1.0,
+                        "rx_line_rate_pct": pct,
                         "tx_pps": 1000.0 * size, "tx_mbps": 1.0,
-                        "line_rate_pct": min(size / 20.0, 100.0)}
+                        "tx_line_rate_pct": pct}
                     for p in ports}
             xstats = {p: {"rx_good_packets": 1000000,
                           "rx_dma_missed_pkt": 5 * size,
@@ -124,9 +126,22 @@ class TestPanels(unittest.TestCase):
 
     def test_line_panel_has_hit_bands_and_polylines(self):
         svg = line_panel(self.case)
-        self.assertEqual(svg.count("<polyline"), 2)
+        # fixture has both rx and tx traffic (io case): 2 dirs x 2 ports,
+        # rx solid and tx dashed
+        self.assertEqual(svg.count("<polyline"), 4)
+        self.assertEqual(svg.count("stroke-dasharray"), 2)
         self.assertEqual(svg.count('class="hit"'), 3)
         self.assertIn("data-tip", svg)
+
+    def test_line_panel_single_direction_when_one_side_idle(self):
+        # rxonly: tx rates all zero -> only the two solid rx lines
+        for row in self.case["sizes"]:
+            for rate in row["rate"].values():
+                rate["tx_pps"] = 0.0
+                rate["tx_line_rate_pct"] = 0.0
+        svg = line_panel(self.case)
+        self.assertEqual(svg.count("<polyline"), 2)
+        self.assertNotIn("stroke-dasharray", svg)
 
     def test_drop_panel_groups_four_counters(self):
         svg = drop_panel(self.case)
@@ -150,6 +165,9 @@ class TestPanels(unittest.TestCase):
         self.assertIn("<th>tx_pps</th>", html)
         self.assertIn("<th>rx 线速%</th>", html)
         self.assertIn("<th>tx 线速%</th>", html)
+        # pps only: Mbit/s columns are not rendered
+        self.assertNotIn("<th>rx Mbit/s</th>", html)
+        self.assertNotIn("<th>tx Mbit/s</th>", html)
         # fixture rate pps = 1000 * size: 64 -> 64K, tx mirrors rx here
         self.assertIn("<td>64K</td>", html)
 
@@ -198,8 +216,10 @@ class TestBuildHtml(unittest.TestCase):
         self.assertNotIn("<th>变体</th>", html)
         self.assertNotIn("<td>组", html)
         self.assertEqual(html.count("<h3>"), 2)  # 1 case x 2 panel kinds
-        for view_title, _sizes in case_views(cases[0]):
-            # panels carry a direction tag after the case title
+        # direction tag belongs to the throughput panel only
+        self.assertEqual(html.count("<h3>case1 单口rxonly（"), 1)
+        self.assertEqual(html.count("<h3>case1 单口rxonly</h3>"), 1)
+        for view_title, _sizes, _cid in case_views(cases[0]):
             self.assertIn("<h3>%s" % esc(view_title), html)
 
 

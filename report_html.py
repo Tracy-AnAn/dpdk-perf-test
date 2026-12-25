@@ -117,10 +117,10 @@ def case_views(case: Dict[str, Any]) -> List[tuple]:
             order.append(gidx)
         by_gidx[gidx].append(row)
     if len(order) == 1:
-        return [(case["title"], case["sizes"])]
+        return [(case["title"], case["sizes"], case["id"])]
     return [("%s · %s" % (case["title"],
                           group_label(by_gidx[g][0]["group"], g)),
-             by_gidx[g]) for g in order]
+             by_gidx[g], case["id"]) for g in order]
 
 
 def esc(text: Any) -> str:
@@ -128,23 +128,54 @@ def esc(text: Any) -> str:
             .replace(">", "&gt;").replace('"', "&quot;"))
 
 
-def loaded_direction(sizes: List[Dict[str, Any]]) -> str:
+def loaded_direction(sizes: List[Dict[str, Any]],
+                     case_id: str = None) -> str:
     """'tx' when tx carries the larger pps across the view, else 'rx'.
 
-    Drives which line-rate direction the throughput panel plots and
-    which column keeps a legacy (pre dual-rate) line_rate_pct value.
+    Drives which column keeps a legacy (pre dual-rate) line_rate_pct.
+    Legacy rows carry no split rates at all, so when both sides read 0
+    the case id hints the direction (case2/case5 are txonly).
     """
     best_rx = best_tx = 0.0
     for row in sizes:
         for rate in row["rate"].values():
             best_rx = max(best_rx, rate.get("rx_pps") or 0.0)
             best_tx = max(best_tx, rate.get("tx_pps") or 0.0)
+    if best_rx <= 0 and best_tx <= 0:
+        return "tx" if case_id in ("case2", "case5") else "rx"
     return "tx" if best_tx > best_rx else "rx"
+
+
+def plotted_directions(sizes: List[Dict[str, Any]],
+                       case_id: str = None) -> List[str]:
+    """Directions the throughput panel draws, by actual traffic.
+
+    rxonly cases get one rx line per port, txonly one tx line, io cases
+    both (solid rx, dashed tx). Legacy rows (no split rates) fall back
+    to the single direction the case id hints.
+    """
+    best_rx = best_tx = 0.0
+    for row in sizes:
+        for rate in row["rate"].values():
+            best_rx = max(best_rx, rate.get("rx_pps") or 0.0)
+            best_tx = max(best_tx, rate.get("tx_pps") or 0.0)
+    if best_rx <= 0 and best_tx <= 0:
+        return [loaded_direction(sizes, case_id)]
+    dirs = []
+    if best_rx > 0:
+        dirs.append("rx")
+    if best_tx > 0:
+        dirs.append("tx")
+    return dirs
 
 
 def line_panel(case: Dict[str, Any], width: int = 360, height: int = 210,
                margin_l: int = 44, margin_b: int = 26) -> str:
-    """Throughput small multiple: line rate % per size, one line per port."""
+    """Throughput small multiple: line rate % per size.
+
+    One line per (plotted direction, port): color = port, rx solid,
+    tx dashed. io cases plot both directions.
+    """
     plot_w = width - margin_l - 12
     plot_h = height - margin_b - 14
     sizes = case["sizes"]
@@ -152,14 +183,13 @@ def line_panel(case: Dict[str, Any], width: int = 360, height: int = 210,
         return ""
     ports = sizes[0]["ports"]
     n = len(sizes)
-    # plot the direction this case actually loads; legacy rows (pre
-    # dual-rate result.json) fall back to their single line_rate_pct
-    direction = case.get("direction") or loaded_direction(sizes)
-    pct_key = "%s_line_rate_pct" % direction
+    directions = plotted_directions(sizes)
 
-    def _pct(rate: Dict[str, Any]) -> float:
-        value = rate.get(pct_key)
+    def _pct(rate: Dict[str, Any], direction: str) -> float:
+        value = rate.get("%s_line_rate_pct" % direction)
         if value is None:
+            # legacy rows carry one direction-aware line_rate_pct, which
+            # is exactly what the single plotted direction needs
             value = rate.get("line_rate_pct", 0.0)
         return value
 
@@ -194,35 +224,38 @@ def line_panel(case: Dict[str, Any], width: int = 360, height: int = 210,
         parts.append('<text x="%d" y="%d" font-size="10" fill="%s" '
                      'text-anchor="middle">%d</text>'
                      % (x_pos(i), height - 8, INK2, row["size"]))
-    # one polyline per port
-    for pi, port in enumerate(ports):
-        color = SERIES_COLORS[pi % len(SERIES_COLORS)]
-        pts = []
-        for i, row in enumerate(sizes):
-            rate = row["rate"].get(port, {})
-            pts.append((x_pos(i), y_pos(_pct(rate)),
-                        rate.get("pps", 0.0)))
-        path = " ".join("%d,%d" % (p[0], p[1]) for p in pts)
-        parts.append('<polyline points="%s" fill="none" stroke="%s" '
-                     'stroke-width="2" stroke-linejoin="round" '
-                     'stroke-linecap="round"/>' % (path, color))
-        for x, y, pps in pts:
-            parts.append('<circle cx="%d" cy="%d" r="4" fill="%s" '
-                         'stroke="%s" stroke-width="2"/>' % (x, y, color,
-                                                             SURFACE))
+    # one polyline per (direction, port); color = port, dash = direction
+    for direction in directions:
+        dash = ' stroke-dasharray="6 4"' if direction == "tx" else ""
+        for pi, port in enumerate(ports):
+            color = SERIES_COLORS[pi % len(SERIES_COLORS)]
+            pts = []
+            for i, row in enumerate(sizes):
+                rate = row["rate"].get(port, {})
+                pts.append((x_pos(i), y_pos(_pct(rate, direction))))
+            path = " ".join("%d,%d" % (p[0], p[1]) for p in pts)
+            parts.append('<polyline points="%s" fill="none" stroke="%s" '
+                         'stroke-width="2" stroke-linejoin="round" '
+                         'stroke-linecap="round"%s/>'
+                         % (path, color, dash))
+            for x, y in pts:
+                parts.append('<circle cx="%d" cy="%d" r="4" fill="%s" '
+                             'stroke="%s" stroke-width="2"/>'
+                             % (x, y, color, SURFACE))
     # crosshair hit bands (one per size, full plot height)
     tip_lines = [" | ".join(
-        "P%s %.2f%%" % (p, _pct(sizes[i]["rate"].get(p, {})))
-        for p in ports) for i in range(n)]
+        "P%s %s %.2f%%" % (p, "收" if d == "rx" else "发",
+                           _pct(sizes[i]["rate"].get(p, {}), d))
+        for d in directions for p in ports) for i in range(n)]
     for i in range(n):
         x0 = margin_l + (0 if n == 1 else int(max(i - 0.5, 0) * plot_w / (n - 1)))
         x1 = (width - 12) if i == n - 1 else (
             margin_l + int(min(i + 0.5, n - 1) * plot_w / (n - 1)))
-        parts.append('<rect class="hit" data-tip="%s  %s" '
+        parts.append('<rect class="hit" data-tip="%s | %s" '
                      'data-x="%d" x="%d" y="14" width="%d" height="%d" '
                      'fill="transparent" tabindex="0"/>'
-                     % (esc(sizes[i]["size"]), esc(tip_lines[i]), x_pos(i),
-                        x0, max(x1 - x0, 24), plot_h))
+                     % (esc("包长 %s" % sizes[i]["size"]), esc(tip_lines[i]),
+                        x_pos(i), x0, max(x1 - x0, 24), plot_h))
     parts.append("</svg>")
     return "".join(parts)
 
@@ -316,18 +349,19 @@ def build_html(cases: List[Dict[str, Any]], run_dir: Path) -> str:
     views = [view for c in cases for view in case_views(c)]
     multi = any(len({r["gidx"] for r in c["sizes"]}) > 1 for c in cases)
 
-    def _panel(builder, view):
-        title, sizes = view
-        direction = loaded_direction(sizes)
-        tag = "（发方向）" if direction == "tx" else "（收方向）"
-        full_title = title + tag
+    def _panel(builder, view, with_direction):
+        title, sizes, case_id = view
+        if with_direction:
+            # direction tag belongs to the throughput panel only
+            dirs = plotted_directions(sizes, case_id)
+            tag = ("（收发）" if len(dirs) == 2 else
+                   "（发方向）" if dirs == ["tx"] else "（收方向）")
+            title = title + tag
         return ('<div class="panel"><h3>%s</h3>%s</div>'
-                % (esc(full_title),
-                   builder({"title": full_title, "sizes": sizes,
-                            "direction": direction})))
+                % (esc(title), builder({"title": title, "sizes": sizes})))
 
-    throughput_panels = "".join(_panel(line_panel, v) for v in views)
-    drop_panels = "".join(_panel(drop_panel, v) for v in views)
+    throughput_panels = "".join(_panel(line_panel, v, True) for v in views)
+    drop_panels = "".join(_panel(drop_panel, v, False) for v in views)
 
     def _key_cells(row, case_title):
         cells = "<td>%s</td>" % esc(case_title)
@@ -356,21 +390,19 @@ def build_html(cases: List[Dict[str, Any]], run_dir: Path) -> str:
     for c in cases:
         # a legacy rate dict carries one direction-aware line_rate_pct;
         # keep it in the column matching the direction the case loads
-        direction = loaded_direction(c["sizes"])
+        direction = loaded_direction(c["sizes"], c.get("id"))
         for row in c["sizes"]:
             for port in row["ports"]:
                 rate = row["rate"].get(port, {})
                 xs = row["xstats"].get(port, {})
                 denom = xs.get(RX_PKTS_NIC_KEY, 0) or 0
                 cells_rate = (
-                    "%s%s%s%s%s%s"
+                    "%s%s%s%s"
                     % (_rate_cell(rate, "rx_pps"),
-                       _rate_cell(rate, "rx_mbps"),
                        _pct_cell(rate, "rx_line_rate_pct",
                                  rate.get("line_rate_pct")
                                  if direction == "rx" else None),
                        _rate_cell(rate, "tx_pps"),
-                       _rate_cell(rate, "tx_mbps"),
                        _pct_cell(rate, "tx_line_rate_pct",
                                  rate.get("line_rate_pct")
                                  if direction == "tx" else None)))
@@ -465,7 +497,7 @@ th { color: #666666; font-weight: 600; background: #ffffff; }
 <h1>/*TITLE*/</h1>
 <!--RUNINFO-->
 <h2>吞吐（线速百分比，按 case）</h2>
-<p class="sub">每面板一条线 = 一个端口；纵轴 0-105% 固定刻度，便于跨面板比较。<!--LEGEND_PORTS--></p>
+<p class="sub">每条线 = 一个（方向 x 端口）；纵轴 0-105% 固定刻度，便于跨面板比较。<!--LEGEND_PORTS--><span class="lg">实线 = 收方向</span><span class="lg">虚线 = 发方向</span></p>
 <div class="grid">
 <!--THROUGHPUT-->
 </div>
@@ -476,7 +508,7 @@ th { color: #666666; font-weight: 600; background: #ffffff; }
 </div>
 <h2>吞吐数据表</h2>
 <table>
-<thead><tr><th>case</th><!--VARIANT_TH--><th>包长 (B)</th><th>口</th><th>rx_pps</th><th>rx Mbit/s</th><th>rx 线速%</th><th>tx_pps</th><th>tx Mbit/s</th><th>tx 线速%</th></tr></thead>
+<thead><tr><th>case</th><!--VARIANT_TH--><th>包长 (B)</th><th>口</th><th>rx_pps</th><th>rx 线速%</th><th>tx_pps</th><th>tx 线速%</th></tr></thead>
 <tbody>
 <!--ROWS_TH-->
 </tbody>
