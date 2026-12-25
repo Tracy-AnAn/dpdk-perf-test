@@ -60,28 +60,33 @@ class TestResultWriter(unittest.TestCase):
     def test_write_summary_contains_rows_and_math(self):
         path = self.writer.write_summary(
             "case3", "单口io性能测试",
-            [{"group": 1, "size": 64, "port": 0, "pps": 1488095.0,
-              "mbps": 761.184128,
+            [{"group": 1, "size": 64, "port": 0,
+              "rx_pps": 1488095.0, "rx_mbps": 761.184128,
+              "tx_pps": 1488095.0, "tx_mbps": 761.184128,
+              "line_rate_pct": 4.0,
               "dma_missed_pkt": 5, "rmac_full_drop": 10,
-              "rmac_half_drop": 0, "rx_pkts_nic": 1000000}],
+              "rmac_half_drop": 0, "tx_host_drops": 0,
+              "rx_pkts_nic": 1000000}],
             self.case_dir / "summary.md")
         text = path.read_text(encoding="utf-8")
         self.assertIn("单口io性能测试", text)
-        self.assertIn("| 1 | 64 | 0 | 1488095.00 | 761.184 |", text)
-        # line_rate_pct(1488095, 64) = 1488095*84*8/25e9*100 = 3.99999936
-        self.assertIn("4.0000", text)
+        self.assertIn("| 1 | 64 | 0 | 1488095.00 | 761.184 "
+                      "| 1488095.00 | 761.184 | 4.0000 |", text)
         self.assertIn("25 Gbit/s", text)
         # drop counters and ratios vs rx_pkts.nic: 5/1e6 = 0.0005%,
-        # 10/1e6 = 0.0010%, 0 -> 0.0000%
-        self.assertIn("| 5 | 10 | 0 | 0.0005% | 0.0010% | 0.0000% |", text)
+        # 10/1e6 = 0.0010%, zeros -> 0.0000%
+        self.assertIn("| 5 | 10 | 0 | 0 "
+                      "| 0.0005% | 0.0010% | 0.0000% | 0.0000% |", text)
         self.assertIn("丢包率分母: rx_pkts.nic", text)
 
     def test_write_summary_without_counters_renders_dash(self):
         path = self.writer.write_summary(
             "case1", "单口rxonly性能测试",
-            [{"group": 1, "size": 64, "port": 0, "pps": 100.0, "mbps": 1.0}],
+            [{"group": 1, "size": 64, "port": 0,
+              "rx_pps": 100.0, "rx_mbps": 1.0,
+              "tx_pps": 0.0, "tx_mbps": 0.0, "line_rate_pct": 0.336}],
             self.case_dir / "summary.md")
-        self.assertIn("| 0 | 0 | 0 | - | - | - |",
+        self.assertIn("| 0 | 0 | 0 | 0 | - | - | - | - |",
                       path.read_text(encoding="utf-8"))
 
 

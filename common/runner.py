@@ -45,24 +45,19 @@ def _snapshot(stats: Dict[int, dict]) -> Dict[str, dict]:
 
 def _rates(samples: List[Dict[str, Any]], ports: List[int],
            size: int, tx_side: str) -> Dict[str, Dict[str, float]]:
-    """pps/Mbit/s from first-vs-last sample counter deltas.
+    """rx/tx pps+Mbit/s from first-vs-last sample counter deltas.
 
-    txonly cases transmit, so their growth lives in tx_* counters; the
-    tester-side cases receive, so theirs live in rx_*. Divide-by-zero and
-    non-monotonic counters yield 0.0.
+    Both directions are computed for every port; line_rate_pct reflects
+    the direction this case loads (tx_* for txonly, rx_* otherwise).
+    Divide-by-zero and non-monotonic counters yield 0.0.
     """
-    pkt_key = "tx_packets" if tx_side == "dut" else "rx_packets"
-    byte_key = "tx_bytes" if tx_side == "dut" else "rx_bytes"
     first = samples[0]
     last = samples[-1]
     dt = last["t"] - first["t"]
-    rates: Dict[str, Dict[str, float]] = {}
-    for port in ports:
-        key = str(port)
-        fstats = first["ports"].get(key, {})
-        lstats = last["ports"].get(key, {})
-        pps = 0.0
-        mbps = 0.0
+
+    def _deltas(fstats: Dict[str, Any], lstats: Dict[str, Any],
+                pkt_key: str, byte_key: str) -> tuple:
+        pps = mbps = 0.0
         if dt > 0:
             d_pkts = _counter_delta(fstats, lstats, pkt_key)
             if d_pkts is not None and d_pkts >= 0:
@@ -70,8 +65,21 @@ def _rates(samples: List[Dict[str, Any]], ports: List[int],
             d_bytes = _counter_delta(fstats, lstats, byte_key)
             if d_bytes is not None and d_bytes >= 0:
                 mbps = d_bytes * 8 / dt / 1e6
-        rates[key] = {"pps": pps, "mbps": mbps,
-                      "line_rate_pct": line_rate_pct(pps, size)}
+        return pps, mbps
+
+    rates: Dict[str, Dict[str, float]] = {}
+    for port in ports:
+        key = str(port)
+        fstats = first["ports"].get(key, {})
+        lstats = last["ports"].get(key, {})
+        rx_pps, rx_mbps = _deltas(fstats, lstats, "rx_packets", "rx_bytes")
+        tx_pps, tx_mbps = _deltas(fstats, lstats, "tx_packets", "tx_bytes")
+        rates[key] = {
+            "rx_pps": rx_pps, "rx_mbps": rx_mbps,
+            "tx_pps": tx_pps, "tx_mbps": tx_mbps,
+            "line_rate_pct": line_rate_pct(
+                tx_pps if tx_side == "dut" else rx_pps, size),
+        }
     return rates
 
 
@@ -239,8 +247,11 @@ def run_case(spec: CaseSpec, cfg: CaseConfig, gcfg: GlobalConfig,
                     xs = size_result["xstats"].get(port, {})
                     row = {
                         "group": gi + 1, "size": size, "port": port,
-                        "pps": rate[key]["pps"],
-                        "mbps": rate[key]["mbps"],
+                        "rx_pps": rate[key]["rx_pps"],
+                        "rx_mbps": rate[key]["rx_mbps"],
+                        "tx_pps": rate[key]["tx_pps"],
+                        "tx_mbps": rate[key]["tx_mbps"],
+                        "line_rate_pct": rate[key]["line_rate_pct"],
                         "rx_pkts_nic": xs.get(RX_PKTS_NIC_KEY, 0) or 0,
                     }
                     for xkey, row_key, _short in DROP_COUNTERS:

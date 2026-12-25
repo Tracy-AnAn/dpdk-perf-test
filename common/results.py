@@ -25,6 +25,7 @@ DROP_COUNTERS = (
     ("rx_dma_missed_pkt", "dma_missed_pkt", "dma_missed"),
     ("pwc_rmac_full_drop", "rmac_full_drop", "rmac_full"),
     ("pwc_rmac_half_drop", "rmac_half_drop", "rmac_half"),
+    ("tx_host_drops", "tx_host_drops", "tx_host_drop"),
 )
 RX_PKTS_NIC_KEY = "rx_pkts.nic"
 
@@ -68,11 +69,11 @@ class ResultWriter(object):
         """Render summary.md.
 
         groups_summary rows: {"group": int, "size": int, "port": int,
-        "pps": float, "mbps": float, plus optional per-port drop counters
-        "dma_missed_pkt" / "rmac_full_drop" / "rmac_half_drop" and the
-        "rx_pkts_nic" denominator}. line_rate_pct is computed here from
-        pps + size so the formula lives in exactly one place; drop ratios
-        are counter / rx_pkts.nic, computed here the same way.
+        "rx_pps"/"rx_mbps"/"tx_pps"/"tx_mbps": float, "line_rate_pct":
+        float (precomputed by the runner for the direction this case
+        loads), plus optional per-port drop counters keyed by the
+        DROP_COUNTERS fields and the "rx_pkts_nic" denominator}. Drop
+        ratios are counter / rx_pkts.nic, computed here.
         """
         path = Path(path)
         lines = [
@@ -80,13 +81,13 @@ class ResultWriter(object):
             "",
             "%s" % cfg_description,
             "",
-            "| group | size (B) | port | pps | Mbit/s | line rate (%) | "
-            "dma_missed | rmac_full | rmac_half | dma% | rmac_full% | "
-            "rmac_half% |",
-            "|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
+            "| group | size (B) | port | rx_pps | rx Mbit/s | tx_pps | "
+            "tx Mbit/s | line rate (%) | dma_missed | rmac_full | "
+            "rmac_half | tx_host_drop | dma% | rmac_full% | rmac_half% | "
+            "tx_host_drop% |",
+            "|" + "---:|" * 16,
         ]
         for row in groups_summary:
-            pct = line_rate_pct(row["pps"], row["size"])
             denom = row.get("rx_pkts_nic", 0) or 0
             ratio_cells = []
             for _xkey, row_key, _short in DROP_COUNTERS:
@@ -95,19 +96,25 @@ class ResultWriter(object):
                 ratio_cells.append("%.4f%%" % ratio if ratio is not None
                                    else "-")
             lines.append(
-                "| %d | %d | %d | %.2f | %.3f | %.4f | %d | %d | %d | %s |"
-                " %s | %s |"
+                "| %d | %d | %d | %.2f | %.3f | %.2f | %.3f | %.4f "
+                "| %d | %d | %d | %d | %s | %s | %s | %s |"
                 % (row["group"], row["size"], row["port"],
-                   row["pps"], row["mbps"], pct,
+                   row["rx_pps"], row["rx_mbps"],
+                   row["tx_pps"], row["tx_mbps"],
+                   row["line_rate_pct"],
                    row.get("dma_missed_pkt", 0) or 0,
                    row.get("rmac_full_drop", 0) or 0,
                    row.get("rmac_half_drop", 0) or 0,
-                   ratio_cells[0], ratio_cells[1], ratio_cells[2]))
+                   row.get("tx_host_drops", 0) or 0,
+                   ratio_cells[0], ratio_cells[1], ratio_cells[2],
+                   ratio_cells[3]))
         lines.append("")
-        lines.append("- line rate denominator: 25 Gbit/s (25GE)")
+        lines.append("- line rate denominator: 25 Gbit/s (25GE)，"
+                     "取本 case 加载方向的速率（rxonly/io 取收，txonly 取发）")
         lines.append("- wire bytes per packet: size + 20 "
                      "(8B preamble/SFD + 12B inter-frame gap)")
-        lines.append("- 丢包率分母: rx_pkts.nic（NIC 层总收包）")
+        lines.append("- 丢包率分母: rx_pkts.nic（NIC 层总收包）；"
+                     "txonly 用例 NIC 不收包，比例列显示 -")
         path.parent.mkdir(parents=True, exist_ok=True)
         with open(path, "w", encoding="utf-8") as fh:
             fh.write("\n".join(lines) + "\n")

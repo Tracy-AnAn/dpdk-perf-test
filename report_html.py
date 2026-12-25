@@ -31,8 +31,9 @@ CASE_TITLES = {
     "case6": "case6 双口io",
 }
 
-# reference palette (dataviz skill palette.md, light mode)
-SERIES_COLORS = ["#257de0", "#f47230", "#00b894"]
+# reference palette (dataviz skill palette.md, light mode); slots 1-4
+# validated for adjacent-pair charts (grouped bars, lines)
+SERIES_COLORS = ["#257de0", "#f47230", "#00b894", "#f2a600"]
 INK = "#191919"
 INK2 = "#666666"
 GRID = "#e7e7e7"
@@ -230,7 +231,7 @@ def drop_panel(case: Dict[str, Any], width: int = 360, height: int = 210,
                                           esc(case["title"]))]
     if peak <= 0:
         parts.append('<text x="%d" y="%d" font-size="12" fill="%s" '
-                     'text-anchor="middle">三个丢包计数均为 0</text>'
+                     'text-anchor="middle">丢包计数均为 0</text>'
                      % (width // 2, 14 + plot_h // 2, INK2))
         parts.append("</svg>")
         return "".join(parts)
@@ -247,8 +248,10 @@ def drop_panel(case: Dict[str, Any], width: int = 360, height: int = 210,
                  'stroke-width="1"/>'
                  % (margin_l, y_pos(0), width - 12, y_pos(0), BASELINE))
     slot = plot_w / max(len(sizes), 1)
-    bar_w = 16
-    group_w = 3 * bar_w + 2 * 2  # 3 bars, 2px gaps
+    # one grouped bar set per size; width adapts so 4 bars + 2px gaps fit
+    bar_w = max(4, min(16, int((slot - (len(DROP_COUNTERS) - 1) * 2)
+                               // len(DROP_COUNTERS))))
+    group_w = len(DROP_COUNTERS) * bar_w + (len(DROP_COUNTERS) - 1) * 2
     step = 1 if len(sizes) <= 5 else 2
     for i, row in enumerate(sizes):
         cx = margin_l + int(i * slot + slot / 2)
@@ -306,16 +309,25 @@ def build_html(cases: List[Dict[str, Any]], run_dir: Path) -> str:
 
     rows_th = []
     rows_drop = []
+    def _rate_cell(rate, key):
+        # split rx/tx keys exist in runs since the dual-rate change;
+        # older result.json rows render "-" rather than a fake 0
+        value = rate.get(key)
+        return "<td>%s</td>" % (fmt_compact(value)
+                                if value is not None else "-")
+
     for c in cases:
         for row in c["sizes"]:
             for port in row["ports"]:
                 rate = row["rate"].get(port, {})
                 xs = row["xstats"].get(port, {})
                 denom = xs.get(RX_PKTS_NIC_KEY, 0) or 0
-                cells_rate = "".join(
-                    "<td>%s</td><td>%s</td><td>%.2f%%</td>"
-                    % (fmt_compact(rate.get("pps", 0)),
-                       fmt_compact(rate.get("mbps", 0)),
+                cells_rate = (
+                    "%s%s%s%s<td>%.2f%%</td>"
+                    % (_rate_cell(rate, "rx_pps"),
+                       _rate_cell(rate, "rx_mbps"),
+                       _rate_cell(rate, "tx_pps"),
+                       _rate_cell(rate, "tx_mbps"),
                        rate.get("line_rate_pct", 0.0)))
                 rows_th.append(
                     '<tr>%s<td>%d</td><td>%s</td>%s</tr>'
@@ -350,6 +362,8 @@ def build_html(cases: List[Dict[str, Any]], run_dir: Path) -> str:
                         "<th>变体</th>" if multi else "")
     html = html.replace("<!--LEGEND_PORTS-->", legend_ports)
     html = html.replace("<!--LEGEND_DROPS-->", legend_drops)
+    html = html.replace("<!--DROP_NAMES-->",
+                        esc(" / ".join(key for key, _f, _s in DROP_COUNTERS)))
     html = html.replace("<!--THROUGHPUT-->", throughput_panels)
     html = html.replace("<!--DROPS-->", drop_panels)
     html = html.replace("<!--ROWS_TH-->", "".join(rows_th))
@@ -410,14 +424,14 @@ th { color: #666666; font-weight: 600; background: #ffffff; }
 <div class="grid">
 <!--THROUGHPUT-->
 </div>
-<h2>丢包计数（rx_dma_missed_pkt / pwc_rmac_full_drop / pwc_rmac_half_drop）</h2>
-<p class="sub">每面板一组柱 = 一个包长的三个计数器之和（双口相加）；面板纵轴独立。<!--LEGEND_DROPS--></p>
+<h2>丢包计数（<!--DROP_NAMES-->）</h2>
+<p class="sub">每面板一组柱 = 一个包长，各计数器双口相加；面板纵轴独立。<!--LEGEND_DROPS--></p>
 <div class="grid">
 <!--DROPS-->
 </div>
 <h2>吞吐数据表</h2>
 <table>
-<thead><tr><th>case</th><!--VARIANT_TH--><th>包长 (B)</th><th>口</th><th>pps</th><th>Mbit/s</th><th>线速%</th></tr></thead>
+<thead><tr><th>case</th><!--VARIANT_TH--><th>包长 (B)</th><th>口</th><th>rx_pps</th><th>rx Mbit/s</th><th>tx_pps</th><th>tx Mbit/s</th><th>线速%</th></tr></thead>
 <tbody>
 <!--ROWS_TH-->
 </tbody>
@@ -430,7 +444,7 @@ th { color: #666666; font-weight: 600; background: #ffffff; }
 <!--ROWS_DROP-->
 </tbody>
 </table>
-<p class="note">浅色主题固定；橙色/青色系列与背景对比度低于 3:1，数值以数据表为准（表视图即为规范要求的兜底通道）。</p>
+<p class="note">浅色主题固定；橙/青/黄系列与背景对比度低于 3:1，数值以数据表为准（表视图即为规范要求的兜底通道）。</p>
 </div>
 <div id="tip"></div>
 <script>

@@ -29,6 +29,7 @@ rx_pkts.nic: 2000000
 rx_dma_missed_pkt: 100
 pwc_rmac_full_drop: 200
 pwc_rmac_half_drop: 0
+tx_host_drops: 400
 """
 
 INFO_TEXT = """
@@ -270,11 +271,13 @@ class TestTesterSideCase(RunCaseHarness):
         self.assertEqual(len(size_result["samples"]), 10)
 
     def test_rates_from_counter_deltas(self):
-        # counters: rx_packets 1000 -> 10000 over 90 s => 100 pps
-        #           rx_bytes    640 ->  6400 over 90 s => 0.000512 Mbit/s
+        # rx counters: rx_packets 1000 -> 10000 over 90 s => 100 pps
+        #              rx_bytes    640 ->  6400 over 90 s => 0.000512 Mbit/s
+        # tx counters stay at 0 for a tester-side case
         rate = self.result["groups"][0]["sizes"][0]["rate"]["0"]
-        self.assertAlmostEqual(rate["pps"], 100.0, places=6)
-        self.assertAlmostEqual(rate["mbps"], 0.000512, places=9)
+        self.assertAlmostEqual(rate["rx_pps"], 100.0, places=6)
+        self.assertAlmostEqual(rate["rx_mbps"], 0.000512, places=9)
+        self.assertAlmostEqual(rate["tx_pps"], 0.0, places=9)
         self.assertAlmostEqual(rate["line_rate_pct"],
                                100.0 * (64 + 20) * 8 / 25e9 * 100, places=9)
 
@@ -315,8 +318,9 @@ class TestDutSideCase(RunCaseHarness):
         # tx counters: 1000 -> 10000 over 90 s => 100 pps; rx stays at 0,
         # so an rx-derived rate would be 0.0 and fail this assertion.
         rate = self.result["groups"][0]["sizes"][0]["rate"]["0"]
-        self.assertAlmostEqual(rate["pps"], 100.0, places=6)
-        self.assertAlmostEqual(rate["mbps"], 0.000512, places=9)
+        self.assertAlmostEqual(rate["tx_pps"], 100.0, places=6)
+        self.assertAlmostEqual(rate["tx_mbps"], 0.000512, places=9)
+        self.assertAlmostEqual(rate["rx_pps"], 0.0, places=9)
         self.assertAlmostEqual(rate["line_rate_pct"],
                                100.0 * (64 + 20) * 8 / 25e9 * 100, places=9)
         reported = self.result["groups"][0]["sizes"][0]["reported_pps"]
@@ -353,10 +357,11 @@ class TestDutSideCase(RunCaseHarness):
         # xstats are keyed by int port; a str lookup here silently zeroes
         # the drop columns (real regression seen on the bench).
         summary = (self.out_dir / "summary.md").read_text(encoding="utf-8")
-        # 100/2000000 = 0.0050%, 200/2000000 = 0.0100%, 0 -> 0.0000%
-        self.assertIn("| 100 | 200 | 0 | 0.0050% | 0.0100% | 0.0000% |",
-                      summary)
-        self.assertNotIn("| 0 | 0 | 0 | - | - | - |", summary)
+        # 100/2000000 = 0.0050%, 200/2000000 = 0.0100%,
+        # 0 -> 0.0000%, 400/2000000 = 0.0200%
+        self.assertIn("| 100 | 200 | 0 | 400 "
+                      "| 0.0050% | 0.0100% | 0.0000% | 0.0200% |", summary)
+        self.assertNotIn("| 0 | 0 | 0 | 0 | - | - | - | - |", summary)
 
 
 class TestDualPortCase(RunCaseHarness):
@@ -390,8 +395,8 @@ class TestDualPortCase(RunCaseHarness):
         ])
         self.assertEqual(result["groups"][0]["ports"], [0, 1])
         rate = result["groups"][0]["sizes"][0]["rate"]
-        self.assertAlmostEqual(rate["0"]["pps"], 100.0, places=6)
-        self.assertAlmostEqual(rate["1"]["pps"], 100.0, places=6)
+        self.assertAlmostEqual(rate["0"]["rx_pps"], 100.0, places=6)
+        self.assertAlmostEqual(rate["1"]["rx_pps"], 100.0, places=6)
 
 
 class TestCollectEnvironment(RunCaseHarness):

@@ -25,13 +25,15 @@ def write_case(run_dir: Path, case_id: str, sizes=(), ports=("0",),
     for testpmd_args, group_sizes in groups_spec:
         entries = []
         for size in group_sizes:
-            rate = {p: {"pps": 1000.0 * size, "mbps": 1.0,
+            rate = {p: {"rx_pps": 1000.0 * size, "rx_mbps": 1.0,
+                        "tx_pps": 1000.0 * size, "tx_mbps": 1.0,
                         "line_rate_pct": min(size / 20.0, 100.0)}
                     for p in ports}
             xstats = {p: {"rx_good_packets": 1000000,
                           "rx_dma_missed_pkt": 5 * size,
                           "pwc_rmac_full_drop": size * 10,
-                          "pwc_rmac_half_drop": size * 3} for p in ports}
+                          "pwc_rmac_half_drop": size * 3,
+                          "tx_host_drops": size * 7} for p in ports}
             entries.append({"size": size, "rate": rate, "reported_pps": {},
                             "xstats": xstats, "samples": []})
         groups.append({"testpmd_args": testpmd_args,
@@ -126,11 +128,12 @@ class TestPanels(unittest.TestCase):
         self.assertEqual(svg.count('class="hit"'), 3)
         self.assertIn("data-tip", svg)
 
-    def test_drop_panel_groups_three_counters(self):
+    def test_drop_panel_groups_four_counters(self):
         svg = drop_panel(self.case)
-        # 3 sizes x 3 counters, all nonzero in the fixture
-        self.assertEqual(svg.count('class="bar"'), 9)
+        # 3 sizes x 4 counters, all nonzero in the fixture
+        self.assertEqual(svg.count('class="bar"'), 12)
         self.assertIn("pwc_rmac_full_drop", svg.replace("&quot;", '"'))
+        self.assertIn("tx_host_drops", svg.replace("&quot;", '"'))
 
     def test_drop_panel_all_zero_renders_note(self):
         for row in self.case["sizes"]:
@@ -139,7 +142,25 @@ class TestPanels(unittest.TestCase):
                     row["xstats"][port][key] = 0
         svg = drop_panel(self.case)
         self.assertNotIn('class="bar"', svg)
-        self.assertIn("三个丢包计数均为 0", svg)
+        self.assertIn("丢包计数均为 0", svg)
+
+    def test_throughput_table_shows_rx_and_tx_rates(self):
+        html = build_html([self.case], self.run_dir)
+        self.assertIn("<th>rx_pps</th>", html)
+        self.assertIn("<th>tx_pps</th>", html)
+        # fixture rate pps = 1000 * size: 64 -> 64K, tx mirrors rx here
+        self.assertIn("<td>64K</td>", html)
+
+    def test_legacy_rate_rows_render_dash(self):
+        # result.json written before the dual-rate change carries a single
+        # direction-aware pps; the split columns must show "-" not 0
+        for row in self.case["sizes"]:
+            for port in row["ports"]:
+                row["rate"][port] = {"pps": 1.0, "mbps": 2.0,
+                                     "line_rate_pct": 3.0}
+        html = build_html([self.case], self.run_dir)
+        self.assertIn("<td>-</td>", html)
+        self.assertNotIn("<td>64K</td>", html)
 
 
 class TestBuildHtml(unittest.TestCase):
