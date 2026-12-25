@@ -475,12 +475,18 @@ def main(argv: List[str]) -> int:
     parser = argparse.ArgumentParser(
         description="render run results as an HTML report")
     parser.add_argument("run_dirs", nargs="+",
-                        help="run directories containing caseN/ "
-                             "(multiple dirs are merged)")
+                        help="run directories containing caseN/, e.g. "
+                             "result/20261224-141756 (multiple dirs are "
+                             "merged)")
     parser.add_argument("-o", "--output", default=None,
                         help="output html path (default: <first dir>/report.html)")
     args = parser.parse_args(argv)
     run_dirs = [Path(d) for d in args.run_dirs]
+    missing = [str(d) for d in run_dirs if not d.is_dir()]
+    if missing:
+        print("ERROR: run dir not found: %s" % ", ".join(missing),
+              file=sys.stderr)
+        return 1
     cases = collect(run_dirs)
     if not cases:
         print("no case*/result.json found under %s" % run_dirs[0],
