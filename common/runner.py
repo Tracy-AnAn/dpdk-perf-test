@@ -86,6 +86,26 @@ def _reported_pps(samples: List[Dict[str, Any]], ports: List[int],
     return out
 
 
+def _collect_environment(spec: CaseSpec, dut_sess: Any, ports: List[int],
+                         dut_ssh: Any) -> str:
+    """Snapshot the bench environment for one case.
+
+    `show port info <port>` for every port the case runs on (driver,
+    firmware/host-side version info) plus the host PCI tree via
+    `lspci -nn`. Written once per arg group into environment.txt.
+    """
+    parts = ["# environment for %s collected %s"
+             % (spec.id, datetime.datetime.now().isoformat(timespec="seconds"))]
+    for port in ports:
+        parts.append("")
+        parts.append("$ show port info %d" % port)
+        parts.append(dut_sess.cmd("show port info %d" % port).strip())
+    parts.append("")
+    parts.append("$ lspci -nn")
+    parts.append(dut_ssh.exec("lspci -nn", timeout=30).strip())
+    return "\n".join(parts) + "\n"
+
+
 def _validate(spec: CaseSpec, cfg: CaseConfig,
               gcfg: GlobalConfig) -> List[Tuple[str, List[int]]]:
     """Reject configs this case cannot run, before any session is launched.
@@ -173,6 +193,11 @@ def run_case(spec: CaseSpec, cfg: CaseConfig, gcfg: GlobalConfig,
         }
         try:
             dut_sess.start()
+            # record the environment first: even a later failure keeps
+            # a valid environment.txt next to the results
+            writer.append_text(
+                _collect_environment(spec, dut_sess, ports, dut_ssh),
+                "environment.txt")
             for line in group.testpmd_cmds:
                 dut_sess.cmd(line)
             dut_sess.cmd("set fwd %s" % spec.fwd_mode)

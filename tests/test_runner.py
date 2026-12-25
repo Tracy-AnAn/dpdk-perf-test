@@ -31,6 +31,30 @@ pwc_rmac_full_drop: 200
 pwc_rmac_half_drop: 0
 """
 
+INFO_TEXT = """
+Device name: 0000:02:00.0
+Ethernet address: AA:BB:CC:DD:EE:01
+Driver name: xq210a_ibp
+Firmware-version: 1.2.3
+"""
+
+LSPCI_TEXT = """
+00:00.0 Host bridge: Intel Corporation
+02:00.0 Ethernet controller: Device 1da7:2100 (rev 01)
+02:00.1 Ethernet controller: Device 1da7:2100 (rev 01)
+"""
+
+
+class FakeSsh(object):
+    """exec-only ssh stub: records commands, returns canned lspci output."""
+
+    def __init__(self):
+        self.execs = []
+
+    def exec(self, cmd, timeout=30.0):
+        self.execs.append(cmd)
+        return LSPCI_TEXT
+
 PKTGEN_CMD = "./pktgen -l 1-3 -n 4 -- -P -m '[1:2].0, [2:3].1'"
 
 
@@ -84,6 +108,8 @@ class FakeCliSession(object):
     def cmd(self, line):
         self.commands.append(line)
         if self.prompt == "testpmd> ":
+            if line.startswith("show port info "):
+                return INFO_TEXT
             if line == "show port stats all":
                 self._stats_calls += 1
                 return "".join(_stats_block(p, self._stats_calls,
@@ -120,7 +146,7 @@ class RunCaseHarness(unittest.TestCase):
                           single_port=0),
             tester=TesterConfig(ip="tester-ip", username="root",
                                 pktgen_cmd=PKTGEN_CMD))
-        self.dut_ssh = object()
+        self.dut_ssh = FakeSsh()
         self.tester_ssh = object()
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
@@ -183,6 +209,7 @@ class TestTesterSideCase(RunCaseHarness):
 
     def test_dut_command_stream(self):
         self.assertEqual(self.dut_sessions[0].commands, [
+            "show port info 0",
             "set fwd rxonly",
             "start",
             "clear port stats all",
@@ -192,6 +219,15 @@ class TestTesterSideCase(RunCaseHarness):
             "show port xstats all",
             "quit",
         ])
+
+    def test_environment_file_written(self):
+        text = (self.out_dir / "environment.txt").read_text(encoding="utf-8")
+        self.assertIn("$ show port info 0", text)
+        self.assertIn("Driver name: xq210a_ibp", text)
+        self.assertIn("$ lspci -nn", text)
+        self.assertIn("02:00.0 Ethernet controller", text)
+        # lspci ran through the plain ssh exec channel, not the console
+        self.assertIn("lspci -nn", self.dut_ssh.execs)
 
     def test_pktgen_command_stream(self):
         self.assertEqual(self.pktgen_sessions[0].commands, [
@@ -302,7 +338,9 @@ class TestDutSideCase(RunCaseHarness):
 
     def test_txpkts_and_start_stop_per_size(self):
         cmds = self.dut_sessions[0].commands
-        self.assertEqual(cmds[0], "set fwd txonly")
+        self.assertEqual(cmds[0], "show port info 0")
+        self.assertEqual(cmds[1], "set fwd txonly")
+        cmds = cmds[1:]
         for size, txpkts in ((64, 60), (128, 124)):
             clear = cmds.index("clear port stats all")
             window = [cmds[i] for i in range(clear, clear + 4)]
@@ -366,6 +404,12 @@ class TestDualPortCase(RunCaseHarness):
         rate = result["groups"][0]["sizes"][0]["rate"]
         self.assertAlmostEqual(rate["0"]["pps"], 100.0, places=6)
         self.assertAlmostEqual(rate["1"]["pps"], 100.0, places=6)
+        # environment snapshot covers both ports the case runs on
+        dut_cmds = self.dut_sessions[0].commands[:2]
+        self.assertEqual(dut_cmds, ["show port info 0", "show port info 1"])
+        text = (self.out_dir / "environment.txt").read_text(encoding="utf-8")
+        self.assertIn("$ show port info 0", text)
+        self.assertIn("$ show port info 1", text)
 
 
 class TestMultipleArgGroups(RunCaseHarness):
@@ -405,8 +449,10 @@ class TestMultipleArgGroups(RunCaseHarness):
         spec = CaseSpec(id="case3", fwd_mode="io", tx_side="tester", ports=1)
         self.run_case(spec, self.make_cfg(cmds=("set nbcores 2",)))
         cmds = self.dut_sessions[0].commands
-        self.assertEqual(cmds[0], "set nbcores 2")
-        self.assertEqual(cmds[1], "set fwd io")
+        # environment snapshot precedes everything
+        self.assertEqual(cmds[0], "show port info 0")
+        self.assertEqual(cmds[1], "set nbcores 2")
+        self.assertEqual(cmds[2], "set fwd io")
 
 
 class TestValidationGate(RunCaseHarness):
