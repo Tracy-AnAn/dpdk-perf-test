@@ -44,12 +44,11 @@ def _snapshot(stats: Dict[int, dict]) -> Dict[str, dict]:
 
 
 def _rates(samples: List[Dict[str, Any]], ports: List[int],
-           size: int, tx_side: str) -> Dict[str, Dict[str, float]]:
+           size: int) -> Dict[str, Dict[str, float]]:
     """rx/tx pps+Mbit/s from first-vs-last sample counter deltas.
 
-    Both directions are computed for every port; line_rate_pct reflects
-    the direction this case loads (tx_* for txonly, rx_* otherwise).
-    Divide-by-zero and non-monotonic counters yield 0.0.
+    Both directions are computed for every port, each with its own line
+    rate percent. Divide-by-zero and non-monotonic counters yield 0.0.
     """
     first = samples[0]
     last = samples[-1]
@@ -77,8 +76,8 @@ def _rates(samples: List[Dict[str, Any]], ports: List[int],
         rates[key] = {
             "rx_pps": rx_pps, "rx_mbps": rx_mbps,
             "tx_pps": tx_pps, "tx_mbps": tx_mbps,
-            "line_rate_pct": line_rate_pct(
-                tx_pps if tx_side == "dut" else rx_pps, size),
+            "rx_line_rate_pct": line_rate_pct(rx_pps, size),
+            "tx_line_rate_pct": line_rate_pct(tx_pps, size),
         }
     return rates
 
@@ -251,7 +250,8 @@ def run_case(spec: CaseSpec, cfg: CaseConfig, gcfg: GlobalConfig,
                         "rx_mbps": rate[key]["rx_mbps"],
                         "tx_pps": rate[key]["tx_pps"],
                         "tx_mbps": rate[key]["tx_mbps"],
-                        "line_rate_pct": rate[key]["line_rate_pct"],
+                        "rx_line_rate_pct": rate[key]["rx_line_rate_pct"],
+                        "tx_line_rate_pct": rate[key]["tx_line_rate_pct"],
                         "rx_pkts_nic": xs.get(RX_PKTS_NIC_KEY, 0) or 0,
                     }
                     for xkey, row_key, _short in DROP_COUNTERS:
@@ -359,7 +359,7 @@ def _run_one_size(spec: CaseSpec, dut_sess: Any, pktgen_sess: Any,
         "size": size,
         "settle_samples": settle_samples,
         "samples": samples,
-        "rate": _rates(samples, ports, size, spec.tx_side),
+        "rate": _rates(samples, ports, size),
         "reported_pps": _reported_pps(samples, ports, spec.tx_side),
         "fwd_stats": fwd_stats,
         "xstats": xstats,

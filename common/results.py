@@ -69,11 +69,11 @@ class ResultWriter(object):
         """Render summary.md.
 
         groups_summary rows: {"group": int, "size": int, "port": int,
-        "rx_pps"/"rx_mbps"/"tx_pps"/"tx_mbps": float, "line_rate_pct":
-        float (precomputed by the runner for the direction this case
-        loads), plus optional per-port drop counters keyed by the
-        DROP_COUNTERS fields and the "rx_pkts_nic" denominator}. Drop
-        ratios are counter / rx_pkts.nic, computed here.
+        "rx_pps"/"rx_mbps"/"tx_pps"/"tx_mbps"/"rx_line_rate_pct"/
+        "tx_line_rate_pct": float, plus optional per-port drop counters
+        keyed by the DROP_COUNTERS fields and the "rx_pkts_nic"
+        denominator}. Drop ratios are counter / rx_pkts.nic, computed
+        here.
         """
         path = Path(path)
         lines = [
@@ -81,11 +81,11 @@ class ResultWriter(object):
             "",
             "%s" % cfg_description,
             "",
-            "| group | size (B) | port | rx_pps | rx Mbit/s | tx_pps | "
-            "tx Mbit/s | line rate (%) | dma_missed | rmac_full | "
+            "| group | size (B) | port | rx_pps | rx Mbit/s | rx 线速% | "
+            "tx_pps | tx Mbit/s | tx 线速% | dma_missed | rmac_full | "
             "rmac_half | tx_host_drop | dma% | rmac_full% | rmac_half% | "
             "tx_host_drop% |",
-            "|" + "---:|" * 16,
+            "|" + "---:|" * 17,
         ]
         for row in groups_summary:
             denom = row.get("rx_pkts_nic", 0) or 0
@@ -96,12 +96,11 @@ class ResultWriter(object):
                 ratio_cells.append("%.4f%%" % ratio if ratio is not None
                                    else "-")
             lines.append(
-                "| %d | %d | %d | %.2f | %.3f | %.2f | %.3f | %.4f "
-                "| %d | %d | %d | %d | %s | %s | %s | %s |"
+                "| %d | %d | %d | %.2f | %.3f | %.4f | %.2f | %.3f "
+                "| %.4f | %d | %d | %d | %d | %s | %s | %s | %s |"
                 % (row["group"], row["size"], row["port"],
-                   row["rx_pps"], row["rx_mbps"],
-                   row["tx_pps"], row["tx_mbps"],
-                   row["line_rate_pct"],
+                   row["rx_pps"], row["rx_mbps"], row["rx_line_rate_pct"],
+                   row["tx_pps"], row["tx_mbps"], row["tx_line_rate_pct"],
                    row.get("dma_missed_pkt", 0) or 0,
                    row.get("rmac_full_drop", 0) or 0,
                    row.get("rmac_half_drop", 0) or 0,
@@ -110,7 +109,7 @@ class ResultWriter(object):
                    ratio_cells[3]))
         lines.append("")
         lines.append("- line rate denominator: 25 Gbit/s (25GE)，"
-                     "取本 case 加载方向的速率（rxonly/io 取收，txonly 取发）")
+                     "收发各自按该方向速率计算")
         lines.append("- wire bytes per packet: size + 20 "
                      "(8B preamble/SFD + 12B inter-frame gap)")
         lines.append("- 丢包率分母: rx_pkts.nic（NIC 层总收包）；"

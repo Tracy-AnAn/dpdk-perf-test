@@ -148,6 +148,8 @@ class TestPanels(unittest.TestCase):
         html = build_html([self.case], self.run_dir)
         self.assertIn("<th>rx_pps</th>", html)
         self.assertIn("<th>tx_pps</th>", html)
+        self.assertIn("<th>rx 线速%</th>", html)
+        self.assertIn("<th>tx 线速%</th>", html)
         # fixture rate pps = 1000 * size: 64 -> 64K, tx mirrors rx here
         self.assertIn("<td>64K</td>", html)
 
@@ -161,6 +163,8 @@ class TestPanels(unittest.TestCase):
         html = build_html([self.case], self.run_dir)
         self.assertIn("<td>-</td>", html)
         self.assertNotIn("<td>64K</td>", html)
+        # the legacy pct lands in the loaded-direction column (rx here)
+        self.assertIn("<td>3.00%</td>", html)
 
 
 class TestBuildHtml(unittest.TestCase):
@@ -195,7 +199,8 @@ class TestBuildHtml(unittest.TestCase):
         self.assertNotIn("<td>组", html)
         self.assertEqual(html.count("<h3>"), 2)  # 1 case x 2 panel kinds
         for view_title, _sizes in case_views(cases[0]):
-            self.assertIn("<h3>%s</h3>" % esc(view_title), html)
+            # panels carry a direction tag after the case title
+            self.assertIn("<h3>%s" % esc(view_title), html)
 
 
 if __name__ == "__main__":

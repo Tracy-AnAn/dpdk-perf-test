@@ -278,8 +278,9 @@ class TestTesterSideCase(RunCaseHarness):
         self.assertAlmostEqual(rate["rx_pps"], 100.0, places=6)
         self.assertAlmostEqual(rate["rx_mbps"], 0.000512, places=9)
         self.assertAlmostEqual(rate["tx_pps"], 0.0, places=9)
-        self.assertAlmostEqual(rate["line_rate_pct"],
+        self.assertAlmostEqual(rate["rx_line_rate_pct"],
                                100.0 * (64 + 20) * 8 / 25e9 * 100, places=9)
+        self.assertAlmostEqual(rate["tx_line_rate_pct"], 0.0, places=9)
 
     def test_reported_pps_kept(self):
         reported = self.result["groups"][0]["sizes"][0]["reported_pps"]
@@ -321,8 +322,9 @@ class TestDutSideCase(RunCaseHarness):
         self.assertAlmostEqual(rate["tx_pps"], 100.0, places=6)
         self.assertAlmostEqual(rate["tx_mbps"], 0.000512, places=9)
         self.assertAlmostEqual(rate["rx_pps"], 0.0, places=9)
-        self.assertAlmostEqual(rate["line_rate_pct"],
+        self.assertAlmostEqual(rate["tx_line_rate_pct"],
                                100.0 * (64 + 20) * 8 / 25e9 * 100, places=9)
+        self.assertAlmostEqual(rate["rx_line_rate_pct"], 0.0, places=9)
         reported = self.result["groups"][0]["sizes"][0]["reported_pps"]
         self.assertEqual(reported["0"], 100.0)
 

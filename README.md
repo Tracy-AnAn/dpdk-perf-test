@@ -123,12 +123,12 @@ result/
 | stats_samples.log | 10 次采样的 `show port stats all` 原始输出 |
 | session_dut.log / session_tester.log | DUT / 仪表交互会话完整记录 |
 
-速率计算：
+速率计算（收发两个方向各自计算、各自显示）：
 
-- pps = (末次 rx_packets - 首次 rx_packets) / 采样时间差；计数非单调或
-  时间差为 0 时记 0.0
-- Mbit/s = (末次 rx_bytes - 首次 rx_bytes) x 8 / 采样时间差
-- 线速百分比（summary.md）：`wire_bps / 25e9 x 100`，其中
+- pps = (末次计数 - 首次计数) / 采样时间差；rx 用 rx_packets/rx_bytes，
+  tx 用 tx_packets/tx_bytes；计数非单调或时间差为 0 时记 0.0
+- Mbit/s = (末次字节数 - 首次字节数) x 8 / 采样时间差
+- 线速百分比（summary.md，rx/tx 各一列）：`wire_bps / 25e9 x 100`，其中
   `wire_bps = pps x (包长 + 20) x 8`，20B = 前导码/SFD(8B) + 帧间隙(12B)；
   **25 Gbit/s 为 25GE 线速基准**
 

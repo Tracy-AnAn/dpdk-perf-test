@@ -128,6 +128,20 @@ def esc(text: Any) -> str:
             .replace(">", "&gt;").replace('"', "&quot;"))
 
 
+def loaded_direction(sizes: List[Dict[str, Any]]) -> str:
+    """'tx' when tx carries the larger pps across the view, else 'rx'.
+
+    Drives which line-rate direction the throughput panel plots and
+    which column keeps a legacy (pre dual-rate) line_rate_pct value.
+    """
+    best_rx = best_tx = 0.0
+    for row in sizes:
+        for rate in row["rate"].values():
+            best_rx = max(best_rx, rate.get("rx_pps") or 0.0)
+            best_tx = max(best_tx, rate.get("tx_pps") or 0.0)
+    return "tx" if best_tx > best_rx else "rx"
+
+
 def line_panel(case: Dict[str, Any], width: int = 360, height: int = 210,
                margin_l: int = 44, margin_b: int = 26) -> str:
     """Throughput small multiple: line rate % per size, one line per port."""
@@ -138,6 +152,16 @@ def line_panel(case: Dict[str, Any], width: int = 360, height: int = 210,
         return ""
     ports = sizes[0]["ports"]
     n = len(sizes)
+    # plot the direction this case actually loads; legacy rows (pre
+    # dual-rate result.json) fall back to their single line_rate_pct
+    direction = case.get("direction") or loaded_direction(sizes)
+    pct_key = "%s_line_rate_pct" % direction
+
+    def _pct(rate: Dict[str, Any]) -> float:
+        value = rate.get(pct_key)
+        if value is None:
+            value = rate.get("line_rate_pct", 0.0)
+        return value
 
     def x_pos(i: int) -> int:
         if n == 1:
@@ -176,7 +200,7 @@ def line_panel(case: Dict[str, Any], width: int = 360, height: int = 210,
         pts = []
         for i, row in enumerate(sizes):
             rate = row["rate"].get(port, {})
-            pts.append((x_pos(i), y_pos(rate.get("line_rate_pct", 0.0)),
+            pts.append((x_pos(i), y_pos(_pct(rate)),
                         rate.get("pps", 0.0)))
         path = " ".join("%d,%d" % (p[0], p[1]) for p in pts)
         parts.append('<polyline points="%s" fill="none" stroke="%s" '
@@ -188,7 +212,7 @@ def line_panel(case: Dict[str, Any], width: int = 360, height: int = 210,
                                                              SURFACE))
     # crosshair hit bands (one per size, full plot height)
     tip_lines = [" | ".join(
-        "P%s %.2f%%" % (p, sizes[i]["rate"].get(p, {}).get("line_rate_pct", 0))
+        "P%s %.2f%%" % (p, _pct(sizes[i]["rate"].get(p, {})))
         for p in ports) for i in range(n)]
     for i in range(n):
         x0 = margin_l + (0 if n == 1 else int(max(i - 0.5, 0) * plot_w / (n - 1)))
@@ -294,8 +318,13 @@ def build_html(cases: List[Dict[str, Any]], run_dir: Path) -> str:
 
     def _panel(builder, view):
         title, sizes = view
+        direction = loaded_direction(sizes)
+        tag = "（发方向）" if direction == "tx" else "（收方向）"
+        full_title = title + tag
         return ('<div class="panel"><h3>%s</h3>%s</div>'
-                % (esc(title), builder({"title": title, "sizes": sizes})))
+                % (esc(full_title),
+                   builder({"title": full_title, "sizes": sizes,
+                            "direction": direction})))
 
     throughput_panels = "".join(_panel(line_panel, v) for v in views)
     drop_panels = "".join(_panel(drop_panel, v) for v in views)
@@ -309,6 +338,7 @@ def build_html(cases: List[Dict[str, Any]], run_dir: Path) -> str:
 
     rows_th = []
     rows_drop = []
+
     def _rate_cell(rate, key):
         # split rx/tx keys exist in runs since the dual-rate change;
         # older result.json rows render "-" rather than a fake 0
@@ -316,19 +346,34 @@ def build_html(cases: List[Dict[str, Any]], run_dir: Path) -> str:
         return "<td>%s</td>" % (fmt_compact(value)
                                 if value is not None else "-")
 
+    def _pct_cell(rate, key, legacy_value):
+        if key in rate:
+            return "<td>%.2f%%</td>" % rate[key]
+        if legacy_value is not None:
+            return "<td>%.2f%%</td>" % legacy_value
+        return "<td>-</td>"
+
     for c in cases:
+        # a legacy rate dict carries one direction-aware line_rate_pct;
+        # keep it in the column matching the direction the case loads
+        direction = loaded_direction(c["sizes"])
         for row in c["sizes"]:
             for port in row["ports"]:
                 rate = row["rate"].get(port, {})
                 xs = row["xstats"].get(port, {})
                 denom = xs.get(RX_PKTS_NIC_KEY, 0) or 0
                 cells_rate = (
-                    "%s%s%s%s<td>%.2f%%</td>"
+                    "%s%s%s%s%s%s"
                     % (_rate_cell(rate, "rx_pps"),
                        _rate_cell(rate, "rx_mbps"),
+                       _pct_cell(rate, "rx_line_rate_pct",
+                                 rate.get("line_rate_pct")
+                                 if direction == "rx" else None),
                        _rate_cell(rate, "tx_pps"),
                        _rate_cell(rate, "tx_mbps"),
-                       rate.get("line_rate_pct", 0.0)))
+                       _pct_cell(rate, "tx_line_rate_pct",
+                                 rate.get("line_rate_pct")
+                                 if direction == "tx" else None)))
                 rows_th.append(
                     '<tr>%s<td>%d</td><td>%s</td>%s</tr>'
                     % (_key_cells(row, c["title"]), row["size"], esc(port),
@@ -431,7 +476,7 @@ th { color: #666666; font-weight: 600; background: #ffffff; }
 </div>
 <h2>吞吐数据表</h2>
 <table>
-<thead><tr><th>case</th><!--VARIANT_TH--><th>包长 (B)</th><th>口</th><th>rx_pps</th><th>rx Mbit/s</th><th>tx_pps</th><th>tx Mbit/s</th><th>线速%</th></tr></thead>
+<thead><tr><th>case</th><!--VARIANT_TH--><th>包长 (B)</th><th>口</th><th>rx_pps</th><th>rx Mbit/s</th><th>rx 线速%</th><th>tx_pps</th><th>tx Mbit/s</th><th>tx 线速%</th></tr></thead>
 <tbody>
 <!--ROWS_TH-->
 </tbody>
