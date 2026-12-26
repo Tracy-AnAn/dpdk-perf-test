@@ -2,11 +2,9 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-## 仓库约定（.claude/CLAUDE.local.md，用户私有规则）
+## 仓库约定
 
-- 提交信息**不要**携带 `Co-Authored-By: Claude Code` 等归属尾注
-- 代码注释使用英文
-- 代码修改在 worktree 中进行（`worktrees/<分支名>`，新建分支加 `--no-track`）；非代码产物生成在主路径
+@.claude/CLAUDE.local.md
 
 ## 常用命令
 
