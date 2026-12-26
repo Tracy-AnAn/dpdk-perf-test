@@ -59,7 +59,7 @@ python3 report_html.py result/<时间戳目录> [更多目录...]               
 
 ## 结果产物
 
-`result/<YYYYmmdd-HHMMSS>/<caseN>/`：`result.json`（含 `tester` 字段 = 仪表自报速率）、`summary.md`（收发速率 + 4 个丢包计数，无比例列）、`stats_samples.log`、`tester_screen.log`、`session_dut.log`/`session_tester.log`；运行级 `environment.txt`（一次性 testpmd 会话抓所有口 `show port info` + `sudo -n lspci -s <addr> -vvv`，无 NOPASSWD 时回退免 sudo）与 `report.html`。
+`result/<YYYYmmdd-HHMMSS>/<caseN>/`：`result.json`（含 `tester` 字段 = 仪表自报速率）、`summary.md`（收发速率 + 4 个丢包计数，无比例列）、`stats_samples.log`、`session_dut.log`/`session_tester.log`；运行级 `environment.txt`（一次性 testpmd 会话抓所有口 `show port info` + `sudo -n lspci -s <addr> -vvv`，无 NOPASSWD 时回退免 sudo）与 `report.html`。
 
 ## 测试写法
 

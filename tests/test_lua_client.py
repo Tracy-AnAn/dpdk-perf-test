@@ -56,12 +56,18 @@ class FakeReplServer(object):
                 self.lines.append(line)
                 if self.close_on_command:
                     break  # die mid-command, before any sentinel
-                m = re.fullmatch(r'print\("([^"]*)"\)', line)
-                if m:
-                    conn.sendall((m.group(1) + "\n").encode("utf-8"))
+                if "__PKTGEN_LUA_DONE__" in line:
+                    conn.sendall(("__PKTGEN_LUA_DONE__\n").encode("utf-8"))
                     continue
-                key = line[1:] if line.startswith("=") else line
-                reply = self.replies.get(key)
+                m = re.search(r'io\.write\("RESULT=", tostring\((.*)\), "',
+                              line)
+                if m:
+                    reply = self.replies.get(m.group(1))
+                    if reply is not None:
+                        conn.sendall(("RESULT=%s\n" % reply)
+                                     .encode("utf-8"))
+                    continue
+                reply = self.replies.get(line)
                 if reply is not None:
                     conn.sendall((reply + "\n").encode("utf-8"))
 
@@ -79,7 +85,7 @@ class LuaClientCase(unittest.TestCase):
         self.server = FakeReplServer(replies={
             'pktgen.portStats(0, "rate")[0].opackets': "37202500",
             "pktgen.hello()": "hello 42",
-            "pktgen.echo()": "a=-5 b=7",
+            "pktgen.echo()": "7",
             "pktgen.silent()": None,
         })
         self.client = PktgenLuaClient("127.0.0.1", self.server.port,
@@ -94,12 +100,12 @@ class LuaClientCase(unittest.TestCase):
         self.client.start()
         self.assertEqual(self.client.cmd("pktgen.hello()"), "hello 42")
         self.assertEqual(self.client.cmd("pktgen.silent()"), "")
-        # the sentinel print traveled right after the command line
+        # the io.write sentinel traveled right after the command line
         self.assertEqual(self.server.lines[:4], [
             "pktgen.hello()",
-            'print("%s")' % LUA_DONE,
+            'io.write("%s\\n") io.stdout:flush()' % LUA_DONE,
             "pktgen.silent()",
-            'print("%s")' % LUA_DONE,
+            'io.write("%s\\n") io.stdout:flush()' % LUA_DONE,
         ])
 
     def test_read_int_returns_last_integer_of_reply(self):
@@ -107,8 +113,9 @@ class LuaClientCase(unittest.TestCase):
         self.assertEqual(
             self.client.read_int('pktgen.portStats(0, "rate")[0].opackets'),
             37202500)
-        # last integer wins, negatives included
         self.assertEqual(self.client.read_int("pktgen.echo()"), 7)
+        # a non-integer RESULT value reads as None
+        self.assertIsNone(self.client.read_int("pktgen.silent()"))
 
     def test_read_int_returns_none_without_digits(self):
         self.server.replies["pktgen.echo()"] = "no digits here"

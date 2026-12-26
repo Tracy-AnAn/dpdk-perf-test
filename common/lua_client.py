@@ -70,11 +70,20 @@ class PktgenLuaClient(object):
             return self
 
     def cmd(self, line: str) -> str:
-        """Send one Lua chunk; return the output before the sentinel."""
+        """Send one Lua chunk; return the output before the sentinel.
+
+        The sentinel travels through io.write plus io.stdout:flush() on
+        purpose: Lua 5.3+ print() and the "=expr" reply path write to the
+        process stdout (the pty here), while io.write goes through the
+        registry FILE that _socket_open's dup2 lands on the client
+        socket. The screen repaint stream may interleave garbage before
+        the sentinel; the sentinel line itself is exact and terminates
+        the read.
+        """
         if self._sock is None:
             raise PktgenLuaError("PktgenLuaClient not started (%s:%d)"
                                  % (self._host, self._port))
-        payload = '%s\nprint("%s")\n' % (line, LUA_DONE)
+        payload = '%s\nio.write("%s\\n") io.stdout:flush()\n' % (line, LUA_DONE)
         try:
             self._sock.sendall(payload.encode("utf-8"))
             output = self._read_to_sentinel()
@@ -87,11 +96,23 @@ class PktgenLuaClient(object):
         return output
 
     def read_int(self, expr: str) -> Optional[int]:
-        """Evaluate "=expr" and return the last integer in its printed
-        value, or None when the reply contains no digits."""
-        text = self.cmd("=" + expr)
-        numbers = re.findall(r"-?\d+", text)
-        return int(numbers[-1]) if numbers else None
+        """Evaluate expr and return its integer value, or None when the
+        value is not a plain integer.
+
+        The value travels as a "RESULT=" line flushed through io.write,
+        which keeps it immune to the screen repaint digits that can
+        otherwise land inside the reply.
+        """
+        payload = ('io.write("RESULT=", tostring(%s), "\\n") '
+                   'io.stdout:flush()' % expr)
+        text = self.cmd(payload)
+        for line in text.split("\n"):
+            if line.startswith("RESULT="):
+                value = line[len("RESULT="):].strip()
+                if re.fullmatch(r"-?\d+", value):
+                    return int(value)
+                return None
+        return None
 
     def quit(self) -> None:
         """Ask pktgen to exit and close the socket; best effort and

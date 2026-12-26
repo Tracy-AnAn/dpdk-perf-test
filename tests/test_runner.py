@@ -299,11 +299,6 @@ class TestTesterSideCase(RunCaseHarness):
         tester = self.result["groups"][0]["sizes"][0]["tester"]
         self.assertEqual(tester["ports"][0]["tx_pps"], 37202500)
         self.assertEqual(tester["ports"][1]["tx_pps"], 37201500)
-        # raw frame is kept for debugging
-        log = (self.out_dir / "tester_screen.log").read_text(
-            encoding="utf-8")
-        self.assertIn("# tester screen case=case1", log)
-        self.assertIn("\x1b[5;22H", log)
 
     def test_clear_precedes_traffic_start(self):
         pkt = self.pktgen_sessions[0].commands
@@ -536,7 +531,6 @@ class TestLuaSocketMode(RunCaseHarness):
                             [200] * 15 + [400] * 15)
         self.run_lua_case(sizes=(64, 128))
         expected = [
-            'pktgen.screen("off")',
             "pktgen.stop(0)",
             "pktgen.set(0, 'cycles', 0)",
         ]

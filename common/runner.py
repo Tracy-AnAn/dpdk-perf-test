@@ -308,11 +308,10 @@ def run_case(spec: CaseSpec, cfg: CaseConfig, gcfg: GlobalConfig,
                 pktgen_sess.start()
                 if pktgen_lua is not None:
                     # socket+Lua setup mirrors the blind-CLI setup below
-                    # (defensive stop + kill the TX pacing gate); the
-                    # screen repaints are switched off because nobody
-                    # scrapes them in this mode
+                    # (defensive stop + kill the TX pacing gate). Do NOT
+                    # send pktgen.screen("off") here: measured on the lab
+                    # tester it stops TX traffic entirely on this fork.
                     pktgen_lua.start()
-                    pktgen_lua.cmd('pktgen.screen("off")')
                     for port in ports:
                         pktgen_lua.cmd("pktgen.stop(%d)" % port)
                     for port in ports:
@@ -497,10 +496,6 @@ def _run_one_size(spec: CaseSpec, dut_sess: Any, pktgen_sess: Any,
             # the DUT numbers
             frame = pktgen_sess.cmd_read("redisplay", delay=1.0)
             tester_stats = parse_main_page(frame)
-            writer.append_text(
-                "# tester screen case=%s group=%d/%d size=%d\n%s\n"
-                % (spec.id, gi, n_groups, size, frame),
-                "tester_screen.log")
         for port in ports:
             send("pktgen.stop(%d)" % port, "stop %d" % port)
 
