@@ -107,6 +107,18 @@ def _lua_rate(first: Optional[int], last: Optional[int],
     return delta / dt
 
 
+def _tester_log_line(entry: Dict[str, Any]) -> str:
+    """One stats_samples.log line with the paired tester counter snapshot.
+
+    Empty when the entry carries no tester snapshot (CLI blind mode)."""
+    tester = entry.get("tester")
+    if not tester:
+        return ""
+    parts = ["p%s o=%s i=%s" % (pid, v.get("opackets"), v.get("ipackets"))
+             for pid, v in tester.get("ports", {}).items()]
+    return "# tester %s\n" % " | ".join(parts)
+
+
 def _lua_tester_counters(pktgen_lua: PktgenLuaClient,
                          ports: List[int]) -> Dict[str, Dict[str, int]]:
     """One cumulative-counter snapshot of pktgen's own ports over the REPL."""
@@ -456,8 +468,9 @@ def _run_one_size(spec: CaseSpec, dut_sess: Any, pktgen_sess: Any,
         _read_tester_counters(entry)
         settle_samples.append(entry)
         writer.append_text(
-            "# settle case=%s group=%d/%d size=%d settle=%d/%d t=%.3f\n%s\n"
-            % (spec.id, gi + 1, n_groups, size, k + 1, SETTLE_SAMPLES, t, out),
+            "# settle case=%s group=%d/%d size=%d settle=%d/%d t=%.3f\n%s\n%s"
+            % (spec.id, gi + 1, n_groups, size, k + 1, SETTLE_SAMPLES, t,
+               out, _tester_log_line(entry)),
             "stats_samples.log")
         if k < SETTLE_SAMPLES - 1:
             sleep(SETTLE_SEC / SETTLE_SAMPLES)
@@ -476,8 +489,9 @@ def _run_one_size(spec: CaseSpec, dut_sess: Any, pktgen_sess: Any,
         _read_tester_counters(entry)
         samples.append(entry)
         writer.append_text(
-            "# case=%s group=%d/%d size=%d sample=%d/%d t=%.3f\n%s\n"
-            % (spec.id, gi + 1, n_groups, size, k + 1, SAMPLE_COUNT, t, out),
+            "# case=%s group=%d/%d size=%d sample=%d/%d t=%.3f\n%s\n%s"
+            % (spec.id, gi + 1, n_groups, size, k + 1, SAMPLE_COUNT, t, out,
+               _tester_log_line(entry)),
             "stats_samples.log")
         if k < SAMPLE_COUNT - 1:
             sleep(interval)

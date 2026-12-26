@@ -580,6 +580,10 @@ class TestLuaSocketMode(RunCaseHarness):
             self.assertIn("tester", sm)
         for sm in self.result["groups"][0]["sizes"][0]["settle_samples"]:
             self.assertIn("tester", sm)
+        # and the paired counters are visible in stats_samples.log
+        log = (self.out_dir / "stats_samples.log").read_text(
+            encoding="utf-8")
+        self.assertIn("# tester p0 o=5000 i=600", log)
 
     def test_each_size_rates_use_their_own_sample_window(self):
         self.prime_counters([1000, 1100, 1200, 1300, 1400]
