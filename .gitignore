@@ -5,3 +5,5 @@ case1/
 results/
 xq2107/
 config/global*.yaml
+xq2107_intel_igb_uio/
+xq210a_intel_igb_uio/
