@@ -38,7 +38,9 @@ python3 report_html.py result/<时间戳目录> [更多目录...]               
 
 两台机器、两种控制面：
 - **DUT（testpmd）**：`common/ssh.py::ShellChannel` + `CliSession(mode="shell")`，提示符同步。`send()` 的完成判定是**行首裸提示符**（`^testpmd> $`）——命令回显行本身含提示符，忙 DUT 上真输出会晚于静默窗到达，按"任意位置出现提示符"判定会截断输出（真实事故：xstats 全空）。提示符后的异步驱动消息靠 0.5s 静默窗吸收。
-- **仪表（pktgen）**：`CliSession(mode="blind")`，经 `exec_channel`（exec+pty，**中间不能隔登录 shell，否则输入被吞**）直管 pty。就绪门 = `Pktgen:/>` 出现；命令盲发（0.2s 延迟不解析回执）；唯一回读是每包长采样末的 `redisplay` 帧（`cmd_read`），由 `common/pktgen_screen.py` 按光标定位解析主屏（列→端口映射取自行 2 的 `<id>:` 标签；计数带千分位逗号）。pktgen 启动后会下发 `set <port> tx_cycles 0` 关闭 TX 节拍门控。
+- **仪表（pktgen）**：两种控制通道，由 `tester.pktgen_lua_port` 分派（非空 = socket+Lua）。
+  - **CLI 盲发（缺省）**：`CliSession(mode="blind")`，经 `exec_channel`（exec+pty，**中间不能隔登录 shell，否则输入被吞**）直管 pty。就绪门 = `Pktgen:/>` 出现；命令盲发（0.2s 延迟不解析回执）；唯一回读是每包长采样末的 `redisplay` 帧（`cmd_read`），由 `common/pktgen_screen.py` 按光标定位解析主屏（列→端口映射取自行 2 的 `<id>:` 标签；计数带千分位逗号）。pktgen 启动后会下发 `set <port> tx_cycles 0` 关闭 TX 节拍门控。
+  - **socket+Lua（`common/lua_client.py::PktgenLuaClient`）**：TCP 直连 pktgen 的 Lua REPL（`-g 0.0.0.0:<port>`，需 `-Denable_lua=true` 构建）。行协议无提示符，靠哨兵行同步（`print(LUA_DONE)`）；`cmd` 发 Lua 行带回执，tester 速率改为累加计数差分（基线在 start 后、末读在 stop 前，除以注入时钟差），`session_tester.log` 记完整 Lua 往来。pty 会话仍负责拉起/收尾进程（pktgen 无 tty 会退出、每组 pkill 后重启）。API 面（`pktgen.start/stop/set/range.pkt_size/set_range/portStats/screen`）见其 fork 的 app/lpktgenlib.c。
 
 ## 跨文件的硬约定（改动前必读）
 
