@@ -59,6 +59,7 @@ python3 main.py --run --config config/global.yaml --result ./results
 | tester.ip / tester.username | 仪表服务器的 SSH 地址与账号 | 必填 |
 | tester.password | SSH 密码；留空表示使用密钥认证 | 空 |
 | tester.pktgen_cmd | pktgen 完整启动命令，例如 `./pktgen -l 1-3 -n 4 -- -P -m '[1:2].0, [2:3].1'` | 必填 |
+| tester.pktgen_lua_port | 可选；设置即启用 socket+Lua（TCP REPL）控制通道：pktgen 仍经 exec+pty 启动，但命令与计数读取走 TCP+Lua（不再盲发 CLI / 抓屏）。要求 `pktgen_cmd` 含 `-g 0.0.0.0:<port>`（同一端口号），且 pktgen 以 `-Denable_lua=true` 构建 | 空 |
 
 ## case 配置 config/cases/caseN.yaml
 
@@ -121,10 +122,10 @@ result/
 | --- | --- |
 | environment.txt | 环境信息，每次运行采集一份：所有配置端口的 `show port info`（驱动/版本）+ 每个网口地址的 `sudo lspci -s <addr> -vvv` 详细 PCI 信息 |
 | report.html | 全部 case 的吞吐曲线与丢包计数图、数据表（含占收包比）；运行结束自动生成，也可手动 `python3 report_html.py <run目录>` |
-| result.json | 完整结果：每组的每个包长 10 次采样计数、由首末计数差算出的收发 pps/Mbit/s、testpmd 自报 pps、仪表 pktgen 自报速率（tester 字段，单口/双口 io/rxonly 用例）、fwd stats 与 xstats 解析结果 |
+| result.json | 完整结果：每组的每个包长 10 次采样计数、由首末计数差算出的收发 pps/Mbit/s、testpmd 自报 pps、仪表 pktgen 自报速率（tester 字段，单口/双口 io/rxonly 用例；CLI 抓屏模式字段为 rx/tx pps + pkts/mbits，socket+Lua 模式为 tx/rx pps + opackets/ipackets，报告只消费 tx_pps）、fwd stats 与 xstats 解析结果 |
 | summary.md | 汇总表：每组 x 每包长 x 每端口的收/发速率（rx_pps、tx_pps、Mbit/s）、线速百分比，以及 4 个丢包计数（dma_missed / rmac_full / rmac_half / tx_host_drop）；占收包比只在 HTML 报告中 |
 | stats_samples.log | 10 次采样的 `show port stats all` 原始输出 |
-| tester_screen.log | 每个包长采样结束后 `redisplay` 抓取的 pktgen 主屏帧（原始 ANSI 流）；解析出的各口 tx pps 进 result.json 与 HTML 报告的"仪表 tx_pps"列 |
+| tester_screen.log | 每个包长采样结束后 `redisplay` 抓取的 pktgen 主屏帧（原始 ANSI 流；仅 CLI 抓屏模式生成）；解析出的各口 tx pps 进 result.json 与 HTML 报告的"仪表 tx_pps"列 |
 | session_dut.log / session_tester.log | DUT / 仪表交互会话完整记录 |
 
 速率计算（收发两个方向各自计算、各自显示）：
@@ -142,6 +143,7 @@ result/
 main.py            CLI 入口（--list 不依赖 paramiko）
 common/ssh.py      SshClient + ShellChannel（仅传输层）
 common/cli_session.py  交互式 CLI 应用（testpmd/pktgen）会话
+common/lua_client.py   pktgen socket+Lua（TCP REPL）控制客户端
 common/config.py   配置加载与校验
 common/ports.py    从 eal 参数解析使用的端口
 common/parser.py   testpmd 输出解析
