@@ -320,13 +320,11 @@ def run_case(spec: CaseSpec, cfg: CaseConfig, gcfg: GlobalConfig,
             if pktgen_sess is not None:
                 pktgen_sess.start()
                 if pktgen_lua is not None:
-                    # the socket carries cumulative counter reads only;
-                    # every config line travels over the pty CLI because
-                    # the lab build's Lua REPL silently drops config
-                    # commands (measured: frames stay at the 64B default
-                    # while the same lines typed on the console apply).
-                    # No tx_cycles 0 and no screen off: both measured
-                    # harmful on this fork.
+                    # config and counter reads both travel over the Lua
+                    # socket (cmd() syncs on real completion); the pty
+                    # session only launched the process. No tx_cycles 0
+                    # and no screen off: both measured harmful on this
+                    # fork.
                     pktgen_lua.start()
 
             for size in cfg.packet_sizes:
@@ -399,14 +397,12 @@ def _run_one_size(spec: CaseSpec, dut_sess: Any, pktgen_sess: Any,
                   sleep: Callable[[float], None]) -> Dict[str, Any]:
     """One (group, packet size) iteration: configure, sample.
 
-    Every config line goes over the pty CLI (stop, range fields, set
-    size, start): the lab build's Lua REPL silently drops config
-    commands, and the tx mempool only reseeds on a start from the
-    stopped state, so each size runs stop -> config -> start. A
-    restart is safe here because tx_cycles stays at the fork default;
-    with cycles 0 a restart collapses TX (measured). Counter reads go
-    over the TCP Lua REPL when pktgen_lua is set, otherwise the
-    end-of-window screen frame is scraped (blind mode).
+    Each size runs stop -> config -> start: the tx mempool only reseeds
+    on a start from the stopped state, and a start while sending is a
+    no-op. Config lines go over the Lua socket when pktgen_lua is set
+    (identical ordering over the pty CLI otherwise); counter reads go
+    over the socket too, or the end-of-window screen frame is scraped
+    in blind mode.
     """
     if spec.tx_side == "dut":
         dut_sess.cmd("clear port stats all")
@@ -414,21 +410,37 @@ def _run_one_size(spec: CaseSpec, dut_sess: Any, pktgen_sess: Any,
         dut_sess.cmd("set txpkts %d" % (size - CRC_LEN))
         dut_sess.cmd("start")
     else:
-        # enable range needs a stopped port; the stop also lets the
-        # start below reseed the tx mempool with the new size
+        def send(lua_line: str, cli_line: str) -> None:
+            if pktgen_lua is not None:
+                pktgen_lua.cmd(lua_line)
+            else:
+                pktgen_sess.cmd(cli_line)
+
+        # config goes over the Lua socket when available (cmd() waits
+        # for real completion via the print sentinel and captures error
+        # text; the pty blind path is the fallback for benches without
+        # the Lua port). Enable range needs a stopped port, and the
+        # stop lets the start below reseed the tx mempool with the new
+        # size - a start while sending never rebuilds the tx pool.
         for port in ports:
-            pktgen_sess.cmd("stop %d" % port)
+            send("pktgen.stop(%d)" % port, "stop %d" % port)
         for port in ports:
-            pktgen_sess.cmd("enable %d range" % port)
-            pktgen_sess.cmd("range %d size start %d" % (port, size))
-            pktgen_sess.cmd("range %d size min %d" % (port, size))
-            pktgen_sess.cmd("range %d size max %d" % (port, size))
-            pktgen_sess.cmd("range %d size increment 0" % port)
-            pktgen_sess.cmd("set %d size %d" % (port, size))
+            send("pktgen.set_range(%d, 'on')" % port,
+                 "enable %d range" % port)
+            send("pktgen.range.pkt_size(%d, 'start', %d)" % (port, size),
+                 "range %d size start %d" % (port, size))
+            send("pktgen.range.pkt_size(%d, 'min', %d)" % (port, size),
+                 "range %d size min %d" % (port, size))
+            send("pktgen.range.pkt_size(%d, 'max', %d)" % (port, size),
+                 "range %d size max %d" % (port, size))
+            send("pktgen.range.pkt_size(%d, 'inc', 0)" % port,
+                 "range %d size increment 0" % port)
+            send("pktgen.set(%d, 'size', %d)" % (port, size),
+                 "set %d size %d" % (port, size))
         dut_sess.cmd("clear port stats all")
         dut_sess.cmd("clear fwd stats all")
         for port in ports:
-            pktgen_sess.cmd("start %d" % port)
+            send("pktgen.start(%d)" % port, "start %d" % port)
 
     def _read_tester_counters(entry: Dict[str, Any]) -> None:
         """Pair one pktgen counter snapshot with a DUT show point.

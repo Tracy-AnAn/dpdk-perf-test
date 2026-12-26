@@ -507,12 +507,11 @@ class TestLuaSocketMode(RunCaseHarness):
         self.assertEqual(len(FakeLuaClient.instances), 1)
         lua = FakeLuaClient.instances[0]
         self.assertEqual((lua.host, lua.port), ("tester-ip", 22022))
-        # the pty session carries every config line (the Lua socket
-        # drops config commands on the lab build); the socket only reads
+        # the pty session only launched pktgen: config and counter
+        # reads both travel over the Lua socket
         self.assertEqual(len(self.pktgen_sessions), 1)
         self.assertEqual(self.pktgen_sessions[0].mode, "blind")
-        self.assertIn("stop 0", self.pktgen_sessions[0].commands)
-        self.assertIn("start 0", self.pktgen_sessions[0].commands)
+        self.assertEqual(self.pktgen_sessions[0].commands, ["quit"])
         # no screen frame is scraped in this mode
         self.assertFalse((self.out_dir / "tester_screen.log").exists())
         # both transcripts land in session_tester.log, launch first
@@ -526,33 +525,31 @@ class TestLuaSocketMode(RunCaseHarness):
         self.prime_counters([1000] * 15 + [2000] * 15,
                             [200] * 15 + [400] * 15)
         self.run_lua_case(sizes=(64, 128))
-        # config goes over the pty CLI: per size stop -> enable range ->
-        # range fields -> set size -> start; the tx mempool only reseeds
-        # on a start from the stopped state
-        pty_expected = []
+        # config goes over the Lua socket: per size stop -> enable
+        # range -> range fields -> set size -> start; the tx mempool
+        # only reseeds on a start from the stopped state
+        expected = []
         for size in (64, 128):
-            pty_expected += [
-                "stop 0",
-                "enable 0 range",
-                "range 0 size start %d" % size,
-                "range 0 size min %d" % size,
-                "range 0 size max %d" % size,
-                "range 0 size increment 0",
-                "set 0 size %d" % size,
-                "start 0",
+            expected += [
+                "pktgen.stop(0)",
+                "pktgen.set_range(0, 'on')",
+                "pktgen.range.pkt_size(0, 'start', %d)" % size,
+                "pktgen.range.pkt_size(0, 'min', %d)" % size,
+                "pktgen.range.pkt_size(0, 'max', %d)" % size,
+                "pktgen.range.pkt_size(0, 'inc', 0)",
+                "pktgen.set(0, 'size', %d)" % size,
+                "pktgen.start(0)",
             ]
-        pty_expected.append("quit")
-        self.assertEqual(self.pktgen_sessions[0].commands, pty_expected)
-        # the socket only carries counter reads (one pair per DUT show)
-        lua_expected = []
-        for _size in (64, 128):
+            # one counter pair per DUT show: 5 settle + 10 samples
             for _ in range(SETTLE_SAMPLES + SAMPLE_COUNT):
-                lua_expected += [
+                expected += [
                     '=pktgen.portStats(0, "port")[0].opackets',
                     '=pktgen.portStats(0, "port")[0].ipackets',
                 ]
-        lua_expected.append("pktgen.quit()")
-        self.assertEqual(FakeLuaClient.instances[0].commands, lua_expected)
+        expected.append("pktgen.quit()")
+        self.assertEqual(FakeLuaClient.instances[0].commands, expected)
+        # the pty session only launched the process
+        self.assertEqual(self.pktgen_sessions[0].commands, ["quit"])
 
     def test_tester_pps_from_sample_window_counter_deltas(self):
         # settle reads (5) then sample reads (10), one pair per DUT show
