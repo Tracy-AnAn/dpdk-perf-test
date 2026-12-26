@@ -1,7 +1,7 @@
 description: 单口txonly性能测试
 arg_groups:
-  - eal_args: "-l 0-16 --main-lcore 16"
-    testpmd_args: "-i --rxq=8 --txq=8 --nb-cores=16"
+  - eal_args: "-l 0-13,16 --main-lcore 16"
+    testpmd_args: "-i --rxq=7 --txq=7 --nb-cores=14"
     testpmd_cmds: []
 duration_sec: 60
 packet_sizes: [64, 128, 256, 512, 1024, 1280, 1518]
