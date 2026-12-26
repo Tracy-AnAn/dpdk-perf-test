@@ -10,7 +10,7 @@ from unittest import mock
 from common.config import ArgGroup, CaseConfig, DutConfig, GlobalConfig, \
     TesterConfig
 from common.registry import CaseSpec
-from common.runner import collect_environment, run_case
+from common.runner import SAMPLE_COUNT, SETTLE_SAMPLES, collect_environment, run_case
 
 # Canned DPDK-format outputs the fake DUT returns.
 FWD_TEXT = """
@@ -512,7 +512,7 @@ class TestLuaSocketMode(RunCaseHarness):
         return self.result
 
     def test_dispatch_creates_lua_client_pty_only_launches(self):
-        self.prime_counters([1000, 5000], [200, 600])
+        self.prime_counters([1000] * 15, [200] * 15)
         self.run_lua_case()
         self.assertEqual(len(FakeLuaClient.instances), 1)
         lua = FakeLuaClient.instances[0]
@@ -532,7 +532,8 @@ class TestLuaSocketMode(RunCaseHarness):
                         log.index("lua session"))
 
     def test_lua_command_stream(self):
-        self.prime_counters([1000, 5000, 2000, 8000], [200, 600, 400, 900])
+        self.prime_counters([1000] * 15 + [2000] * 15,
+                            [200] * 15 + [400] * 15)
         self.run_lua_case(sizes=(64, 128))
         expected = [
             'pktgen.screen("off")',
@@ -549,60 +550,63 @@ class TestLuaSocketMode(RunCaseHarness):
                 "pktgen.set_range(0, 'on')",
                 "pktgen.stop(0)",
                 "pktgen.start(0)",
-                '=pktgen.portStats(0, "rate")[0].opackets',
-                '=pktgen.portStats(0, "rate")[0].ipackets',
-                '=pktgen.portStats(0, "rate")[0].opackets',
-                '=pktgen.portStats(0, "rate")[0].ipackets',
-                "pktgen.stop(0)",
             ]
+            # one counter pair per DUT show: 5 settle + 10 samples
+            for _ in range(SETTLE_SAMPLES + SAMPLE_COUNT):
+                expected += [
+                    '=pktgen.portStats(0, "rate")[0].opackets',
+                    '=pktgen.portStats(0, "rate")[0].ipackets',
+                ]
+            expected.append("pktgen.stop(0)")
         expected.append("pktgen.quit()")
         self.assertEqual(FakeLuaClient.instances[0].commands, expected)
 
-    def test_tester_pps_from_counter_deltas_over_injected_clock(self):
-        self.prime_counters([1000, 5000], [200, 600])
+    def test_tester_pps_from_sample_window_counter_deltas(self):
+        # settle reads (5) then sample reads (10), one pair per DUT show
+        self.prime_counters([1000, 1100, 1200, 1300, 1400]
+                            + [5000 + 500 * k for k in range(10)],
+                            [200, 260, 320, 380, 440]
+                            + [600 + 100 * k for k in range(10)])
         self.run_lua_case()
-        lua = FakeLuaClient.instances[0]
         tester = self.result["groups"][0]["sizes"][0]["tester"]
         entry = tester["ports"]["0"]
         self.assertEqual(set(tester["ports"]), {"0"})
         self.assertEqual(set(entry), {"tx_pps", "rx_pps", "opackets",
                                       "ipackets"})
-        self.assertEqual(entry["opackets"], 5000)
-        self.assertEqual(entry["ipackets"], 600)
-        # pps = counter delta / clock-time delta, per direction; the dt
-        # comes from the ticks the reads snapshotted (10.0 per tick)
-        def _dt(expr):
-            ticks = [r[0] for r in lua.reads if r[1] == expr]
-            return 10.0 * (ticks[1] - ticks[0])
-        self.assertAlmostEqual(entry["tx_pps"],
-                               (5000 - 1000) / _dt('pktgen.portStats(0,'
-                                                   ' "rate")[0].opackets'),
+        # the pps window is the DUT sample window: samples[0] t=150,
+        # samples[-1] t=240 (clock step 10.0, settle consumed 5 ticks)
+        self.assertEqual(entry["opackets"], 9500)
+        self.assertEqual(entry["ipackets"], 1500)
+        self.assertAlmostEqual(entry["tx_pps"], (9500 - 5000) / 90.0,
                                places=6)
-        self.assertAlmostEqual(entry["rx_pps"],
-                               (600 - 200) / _dt('pktgen.portStats(0,'
-                                                 ' "rate")[0].ipackets'),
+        self.assertAlmostEqual(entry["rx_pps"], (1500 - 600) / 90.0,
                                places=6)
+        # every DUT sample carries its paired tester snapshot
+        for sm in self.result["groups"][0]["sizes"][0]["samples"]:
+            self.assertIn("tester", sm)
+        for sm in self.result["groups"][0]["sizes"][0]["settle_samples"]:
+            self.assertIn("tester", sm)
 
-    def test_each_size_rebaselines_counters(self):
-        self.prime_counters([1000, 5000, 2000, 8000], [200, 600, 400, 900])
+    def test_each_size_rates_use_their_own_sample_window(self):
+        self.prime_counters([1000, 1100, 1200, 1300, 1400]
+                            + [1500 + 100 * k for k in range(10)]
+                            + [2000, 2050, 2100, 2150, 2200]
+                            + [2400 + 100 * k for k in range(1, 11)],
+                            [200] * 30)
         self.run_lua_case(sizes=(64, 128))
         testers = [s["tester"] for s in
                    self.result["groups"][0]["sizes"]]
         self.assertEqual([t["ports"]["0"]["opackets"] for t in testers],
-                         [5000, 8000])
-        # size 128 rates use its own baseline (2000/400), not size 64's
+                         [2400, 3400])
+        # size 128 rates use its own sample window (t 150..240 again),
+        # not size 64's; first size-128 sample is 2500, last is 3400
         self.assertAlmostEqual(
-            testers[1]["ports"]["0"]["tx_pps"],
-            (8000 - 2000) / (10.0 * self._tick_gap(1)), places=6)
-
-    def _tick_gap(self, read_index):
-        lua = FakeLuaClient.instances[0]
-        ticks = [r[0] for r in lua.reads if r[1].endswith("opackets")]
-        return ticks[2 * read_index + 1] - ticks[2 * read_index]
+            testers[1]["ports"]["0"]["tx_pps"], (3400 - 2500) / 90.0,
+            places=6)
 
     def test_dut_command_stream_unchanged(self):
         # the send() refactor must not disturb the DUT side of the flow
-        self.prime_counters([1000, 5000], [200, 600])
+        self.prime_counters([1000] * 15, [200] * 15)
         self.run_lua_case()
         self.assertEqual(self.dut_sessions[0].commands, [
             "set fwd rxonly",

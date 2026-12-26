@@ -107,31 +107,43 @@ def _lua_rate(first: Optional[int], last: Optional[int],
     return delta / dt
 
 
-def _lua_tester_stats(pktgen_lua: PktgenLuaClient,
-                      base: Dict[int, Tuple[float, Optional[int],
-                                            Optional[int]]],
-                      ports: List[int],
-                      clock: Callable[[], float]) -> Dict[str, Any]:
-    """Read pktgen's own counters over the REPL and rate them against the
-    baseline taken right after `start`.
+def _lua_tester_counters(pktgen_lua: PktgenLuaClient,
+                         ports: List[int]) -> Dict[str, Dict[str, int]]:
+    """One cumulative-counter snapshot of pktgen's own ports over the REPL."""
+    ports_out: Dict[str, Dict[str, int]] = {}
+    for port in ports:
+        ports_out[str(port)] = {
+            "opackets": pktgen_lua.read_int(
+                _port_stats_expr(port, "opackets")),
+            "ipackets": pktgen_lua.read_int(
+                _port_stats_expr(port, "ipackets")),
+        }
+    return {"ports": ports_out}
+
+
+def _lua_tester_rates(first: Dict[str, Any], last: Dict[str, Any],
+                      ports: List[int]) -> Dict[str, Any]:
+    """tester pps from the first-vs-last per-sample counter snapshots.
+
+    The window is the samples list's [t0, tN], exactly the window the
+    DUT-side rates use, so tester and DUT numbers stay comparable.
 
     Field note: the CLI/redisplay path (parse_main_page) fills rx_pps/
     tx_pps/rx_pkts/tx_pkts/rx_mbps/tx_mbps per port, while this path
     fills tx_pps/rx_pps/opackets/ipackets. Downstream (report_html's
     tester column) only reads tx_pps, which both modes provide.
     """
+    dt = last["t"] - first["t"]
     ports_out: Dict[str, Any] = {}
     for port in ports:
-        t = clock()
-        opackets = pktgen_lua.read_int(_port_stats_expr(port, "opackets"))
-        ipackets = pktgen_lua.read_int(_port_stats_expr(port, "ipackets"))
-        t0, o0, i0 = base[port]
-        dt = t - t0
-        ports_out[str(port)] = {
-            "tx_pps": _lua_rate(o0, opackets, dt),
-            "rx_pps": _lua_rate(i0, ipackets, dt),
-            "opackets": opackets,
-            "ipackets": ipackets,
+        key = str(port)
+        f = first["tester"]["ports"].get(key, {})
+        l = last["tester"]["ports"].get(key, {})
+        ports_out[key] = {
+            "tx_pps": _lua_rate(f.get("opackets"), l.get("opackets"), dt),
+            "rx_pps": _lua_rate(f.get("ipackets"), l.get("ipackets"), dt),
+            "opackets": l.get("opackets"),
+            "ipackets": l.get("ipackets"),
         }
     return {"ports": ports_out}
 
@@ -399,8 +411,6 @@ def _run_one_size(spec: CaseSpec, dut_sess: Any, pktgen_sess: Any,
                 pktgen_sess.cmd(cli_line)
 
         # (Lua line, CLI line) pairs keep the two modes one-to-one
-        tester_base: Dict[int, Tuple[float, Optional[int],
-                                     Optional[int]]] = {}
         for port in ports:
             send("pktgen.range.pkt_size(%d, 'start', %d)" % (port, size),
                  "range %d size start %d" % (port, size))
@@ -421,15 +431,17 @@ def _run_one_size(spec: CaseSpec, dut_sess: Any, pktgen_sess: Any,
         dut_sess.cmd("clear fwd stats all")
         for port in ports:
             send("pktgen.start(%d)" % port, "start %d" % port)
+
+    def _read_tester_counters(entry: Dict[str, Any]) -> None:
+        """Pair one pktgen counter snapshot with a DUT show point.
+
+        Stamp the entry with the snapshot values; the final tester pps is
+        first-vs-last of these entries, so the window matches the DUT
+        sample window exactly. CLI mode has no REPL and keeps its single
+        end-of-window screen snapshot instead.
+        """
         if pktgen_lua is not None:
-            # baseline for the tester-side pps window: cumulative
-            # counters read right after the traffic started
-            for port in ports:
-                t = clock()
-                tester_base[port] = (
-                    t,
-                    pktgen_lua.read_int(_port_stats_expr(port, "opackets")),
-                    pktgen_lua.read_int(_port_stats_expr(port, "ipackets")))
+            entry["tester"] = _lua_tester_counters(pktgen_lua, ports)
 
     # -- settle phase: let the engine reach steady state before the
     # official sampling. The settle shows are observational only and are
@@ -441,7 +453,9 @@ def _run_one_size(spec: CaseSpec, dut_sess: Any, pktgen_sess: Any,
         t = clock()
         out = dut_sess.cmd("show port stats all")
         stats = parse_port_stats(out)
-        settle_samples.append({"t": t, "ports": _snapshot(stats)})
+        entry = {"t": t, "ports": _snapshot(stats)}
+        _read_tester_counters(entry)
+        settle_samples.append(entry)
         writer.append_text(
             "# settle case=%s group=%d/%d size=%d settle=%d/%d t=%.3f\n%s\n"
             % (spec.id, gi + 1, n_groups, size, k + 1, SETTLE_SAMPLES, t, out),
@@ -456,10 +470,12 @@ def _run_one_size(spec: CaseSpec, dut_sess: Any, pktgen_sess: Any,
         t = clock()
         out = dut_sess.cmd("show port stats all")
         stats = parse_port_stats(out)
-        samples.append({
+        entry = {
             "t": t,
             "ports": _snapshot(stats),
-        })
+        }
+        _read_tester_counters(entry)
+        samples.append(entry)
         writer.append_text(
             "# case=%s group=%d/%d size=%d sample=%d/%d t=%.3f\n%s\n"
             % (spec.id, gi + 1, n_groups, size, k + 1, SAMPLE_COUNT, t, out),
@@ -472,10 +488,8 @@ def _run_one_size(spec: CaseSpec, dut_sess: Any, pktgen_sess: Any,
         dut_sess.cmd("stop")
     else:
         if pktgen_lua is not None:
-            # read pktgen's own counters over the REPL (replaces the
-            # screen repaint scrape below) before the ports stop
-            tester_stats = _lua_tester_stats(pktgen_lua, tester_base,
-                                              ports, clock)
+            # tester pps over the same window as the DUT-side rates
+            tester_stats = _lua_tester_rates(samples[0], samples[-1], ports)
         else:
             # snapshot the tester's own view while traffic still runs:
             # force one clean repaint and read the painted Main Page
