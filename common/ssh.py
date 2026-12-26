@@ -95,7 +95,9 @@ class ShellChannel(object):
             if self._chan.exit_status_ready() and not got_bytes:
                 raise SshError("shell channel closed while waiting for "
                                "prompt; last output: %r" % self._text()[-500:])
-            if prompt_seen_at is None and now >= deadline and not got_bytes:
+            if prompt_seen_at is None and now >= deadline:
+                # unconditional wall-clock bound: a busy DUT that keeps
+                # trickling output must not extend the wait forever
                 raise SshError(
                     "timed out after %.0fs waiting for prompt %r; last "
                     "output: %r" % (self._cmd_timeout if timeout is None

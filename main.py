@@ -126,6 +126,10 @@ def cmd_run(ids, result_root: str, config_path: str) -> int:
                 break
             statuses.append((case_id, "OK"))
             print("[%s] PASSED, results in %s" % (case_id, out_dir))
+    except KeyboardInterrupt:
+        print("")
+        print("==== 已中断 (Ctrl+C)：已完成尺寸的数据已落盘 ====")
+        exit_code = 130
     finally:
         dut.close()
         tester.close()
