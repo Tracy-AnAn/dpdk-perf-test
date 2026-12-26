@@ -286,6 +286,55 @@ tester:
         with self.assertRaises(ConfigError):
             load_global("/nonexistent/global.yaml")
 
+    def test_lua_port_defaults_to_none(self):
+        gcfg = TempYaml(VALID_GLOBAL).load_global()
+        self.assertIsNone(gcfg.tester.pktgen_lua_port)
+
+    def test_lua_port_parsed_when_set(self):
+        gcfg = TempYaml("""
+dut:
+  ip: 1.2.3.4
+  username: root
+  pcie_addrs: ["0000:05:00.0", "0000:06:00.0"]
+tester:
+  ip: 5.6.7.8
+  username: root
+  pktgen_cmd: "./pktgen -l 1-3 -n 4 -- -P -g 0.0.0.0:22022"
+  pktgen_lua_port: 22022
+""").load_global()
+        self.assertEqual(gcfg.tester.pktgen_lua_port, 22022)
+
+    def test_lua_port_out_of_range_raises(self):
+        for bad in (0, 65536):
+            with self.assertRaises(ConfigError) as ctx:
+                TempYaml("""
+dut:
+  ip: 1.2.3.4
+  username: root
+  pcie_addrs: ["0000:05:00.0", "0000:06:00.0"]
+tester:
+  ip: 5.6.7.8
+  username: root
+  pktgen_cmd: "./pktgen"
+  pktgen_lua_port: %d
+""" % bad).load_global()
+            self.assertIn("pktgen_lua_port", str(ctx.exception))
+
+    def test_lua_port_non_integer_raises(self):
+        with self.assertRaises(ConfigError) as ctx:
+            TempYaml("""
+dut:
+  ip: 1.2.3.4
+  username: root
+  pcie_addrs: ["0000:05:00.0", "0000:06:00.0"]
+tester:
+  ip: 5.6.7.8
+  username: root
+  pktgen_cmd: "./pktgen"
+  pktgen_lua_port: "22022"
+""").load_global()
+        self.assertIn("pktgen_lua_port", str(ctx.exception))
+
 
 if __name__ == "__main__":
     unittest.main()

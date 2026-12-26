@@ -37,6 +37,8 @@ class TesterConfig:
     username: str
     password: Optional[str] = None
     pktgen_cmd: str = ""
+    # TCP port of pktgen's Lua socket (-g); None -> blind CLI over the pty
+    pktgen_lua_port: Optional[int] = None
 
 
 @dataclass
@@ -119,7 +121,8 @@ def load_global(path: str) -> GlobalConfig:
     _forbid_unknown(dut, ["ip", "username", "password", "testpmd_path",
                           "pcie_addrs", "single_port"],
                     "dut section of %s" % path)
-    _forbid_unknown(tester, ["ip", "username", "password", "pktgen_cmd"],
+    _forbid_unknown(tester, ["ip", "username", "password", "pktgen_cmd",
+                             "pktgen_lua_port"],
                     "tester section of %s" % path)
 
     pcie_raw = _require(dut, "pcie_addrs", "dut section of %s" % path)
@@ -147,6 +150,17 @@ def load_global(path: str) -> GlobalConfig:
         pcie_addrs=pcie_addrs,
         single_port=single_port,
     )
+    lua_port_raw = tester.get("pktgen_lua_port")
+    if lua_port_raw is None:
+        lua_port = None
+    else:
+        lua_port = _as_int(lua_port_raw, "pktgen_lua_port",
+                           "tester section of %s" % path)
+        if not 0 < lua_port < 65536:
+            raise ConfigError(
+                "key 'pktgen_lua_port' in tester section of %s must be a "
+                "TCP port in 1..65535, got %d" % (path, lua_port))
+
     tester_cfg = TesterConfig(
         ip=_as_str(_require(tester, "ip", "tester section of %s" % path), "ip",
                    "tester section of %s" % path),
@@ -157,6 +171,7 @@ def load_global(path: str) -> GlobalConfig:
         pktgen_cmd=_as_str(_require(tester, "pktgen_cmd",
                                     "tester section of %s" % path),
                            "pktgen_cmd", "tester section of %s" % path),
+        pktgen_lua_port=lua_port,
     )
     return GlobalConfig(dut=dut_cfg, tester=tester_cfg)
 
