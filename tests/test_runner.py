@@ -145,6 +145,46 @@ class FakeCliSession(object):
         return "transcript of %s session\n" % self.prompt
 
 
+class FakeLuaClient(object):
+    """In-memory PktgenLuaClient: records the Lua command stream (reads
+    recorded as "=<expr>") and returns counter values from per-expression
+    queues the test primes, so first-vs-last deltas are deterministic
+    under the fake clock. Reads also snapshot the harness clock's tick
+    counter via tick_ref, letting tests compute each read window's dt
+    without hard-coding unrelated clock calls.
+    """
+
+    instances = []
+    values = {}      # expr -> [values popped in order]
+    tick_ref = lambda: 0  # noqa: E731
+
+    def __init__(self, host, port, timeout=10.0):
+        self.host = host
+        self.port = port
+        self.commands = []
+        self.reads = []  # (tick, expr, value)
+        FakeLuaClient.instances.append(self)
+
+    def start(self):
+        return self
+
+    def cmd(self, line):
+        self.commands.append(line)
+        return ""
+
+    def read_int(self, expr):
+        self.commands.append("=" + expr)
+        value = FakeLuaClient.values[expr].pop(0)
+        self.reads.append((FakeLuaClient.tick_ref(), expr, value))
+        return value
+
+    def quit(self):
+        self.commands.append("pktgen.quit()")
+
+    def transcript(self):
+        return "lua session %s:%s\n" % (self.host, self.port)
+
+
 class RunCaseHarness(unittest.TestCase):
 
     def setUp(self):
@@ -434,6 +474,146 @@ class TestDualPortCase(RunCaseHarness):
         rate = result["groups"][0]["sizes"][0]["rate"]
         self.assertAlmostEqual(rate["0"]["rx_pps"], 100.0, places=6)
         self.assertAlmostEqual(rate["1"]["rx_pps"], 100.0, places=6)
+
+
+class TestLuaSocketMode(RunCaseHarness):
+    """tester.pktgen_lua_port set: launch stays on the pty session, all
+    pktgen control and counter reads go over the TCP Lua REPL."""
+
+    def setUp(self):
+        FakeLuaClient.instances = []
+        FakeLuaClient.values = {}
+        patcher = mock.patch("common.runner.PktgenLuaClient", FakeLuaClient)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        super(TestLuaSocketMode, self).setUp()
+        self.gcfg.tester.pktgen_lua_port = 22022
+        self.spec = CaseSpec(id="case1", fwd_mode="rxonly", tx_side="tester",
+                             ports=1)
+
+    def make_clock(self, step=10.0):
+        state = {"k": 0}
+        FakeLuaClient.tick_ref = lambda: state["k"]
+
+        def clock():
+            value = 100.0 + step * state["k"]
+            state["k"] += 1
+            return value
+        return clock
+
+    def prime_counters(self, opackets, ipackets):
+        FakeLuaClient.values = {
+            'pktgen.portStats(0, "rate")[0].opackets': list(opackets),
+            'pktgen.portStats(0, "rate")[0].ipackets': list(ipackets),
+        }
+
+    def run_lua_case(self, sizes=(64,)):
+        self.result = self.run_case(self.spec, self.make_cfg(sizes=sizes))
+        return self.result
+
+    def test_dispatch_creates_lua_client_pty_only_launches(self):
+        self.prime_counters([1000, 5000], [200, 600])
+        self.run_lua_case()
+        self.assertEqual(len(FakeLuaClient.instances), 1)
+        lua = FakeLuaClient.instances[0]
+        self.assertEqual((lua.host, lua.port), ("tester-ip", 22022))
+        # the pty session launched pktgen and did nothing else: every
+        # control line went over the Lua socket
+        self.assertEqual(len(self.pktgen_sessions), 1)
+        self.assertEqual(self.pktgen_sessions[0].mode, "blind")
+        self.assertEqual(self.pktgen_sessions[0].commands, ["quit"])
+        # no screen frame is scraped in this mode
+        self.assertFalse((self.out_dir / "tester_screen.log").exists())
+        # both transcripts land in session_tester.log, launch first
+        log = (self.out_dir / "session_tester.log").read_text(
+            encoding="utf-8")
+        self.assertIn("lua session tester-ip:22022", log)
+        self.assertLess(log.index("transcript of Pktgen:/>"),
+                        log.index("lua session"))
+
+    def test_lua_command_stream(self):
+        self.prime_counters([1000, 5000, 2000, 8000], [200, 600, 400, 900])
+        self.run_lua_case(sizes=(64, 128))
+        expected = [
+            'pktgen.screen("off")',
+            "pktgen.stop(0)",
+            "pktgen.set(0, 'cycles', 0)",
+        ]
+        for size in (64, 128):
+            expected += [
+                "pktgen.range.pkt_size(0, 'start', %d)" % size,
+                "pktgen.range.pkt_size(0, 'min', %d)" % size,
+                "pktgen.range.pkt_size(0, 'max', %d)" % size,
+                "pktgen.range.pkt_size(0, 'inc', 0)",
+                "pktgen.set(0, 'size', %d)" % size,
+                "pktgen.set_range(0, 'on')",
+                "pktgen.stop(0)",
+                "pktgen.start(0)",
+                '=pktgen.portStats(0, "rate")[0].opackets',
+                '=pktgen.portStats(0, "rate")[0].ipackets',
+                '=pktgen.portStats(0, "rate")[0].opackets',
+                '=pktgen.portStats(0, "rate")[0].ipackets',
+                "pktgen.stop(0)",
+            ]
+        expected.append("pktgen.quit()")
+        self.assertEqual(FakeLuaClient.instances[0].commands, expected)
+
+    def test_tester_pps_from_counter_deltas_over_injected_clock(self):
+        self.prime_counters([1000, 5000], [200, 600])
+        self.run_lua_case()
+        lua = FakeLuaClient.instances[0]
+        tester = self.result["groups"][0]["sizes"][0]["tester"]
+        entry = tester["ports"]["0"]
+        self.assertEqual(set(tester["ports"]), {"0"})
+        self.assertEqual(set(entry), {"tx_pps", "rx_pps", "opackets",
+                                      "ipackets"})
+        self.assertEqual(entry["opackets"], 5000)
+        self.assertEqual(entry["ipackets"], 600)
+        # pps = counter delta / clock-time delta, per direction; the dt
+        # comes from the ticks the reads snapshotted (10.0 per tick)
+        def _dt(expr):
+            ticks = [r[0] for r in lua.reads if r[1] == expr]
+            return 10.0 * (ticks[1] - ticks[0])
+        self.assertAlmostEqual(entry["tx_pps"],
+                               (5000 - 1000) / _dt('pktgen.portStats(0,'
+                                                   ' "rate")[0].opackets'),
+                               places=6)
+        self.assertAlmostEqual(entry["rx_pps"],
+                               (600 - 200) / _dt('pktgen.portStats(0,'
+                                                 ' "rate")[0].ipackets'),
+                               places=6)
+
+    def test_each_size_rebaselines_counters(self):
+        self.prime_counters([1000, 5000, 2000, 8000], [200, 600, 400, 900])
+        self.run_lua_case(sizes=(64, 128))
+        testers = [s["tester"] for s in
+                   self.result["groups"][0]["sizes"]]
+        self.assertEqual([t["ports"]["0"]["opackets"] for t in testers],
+                         [5000, 8000])
+        # size 128 rates use its own baseline (2000/400), not size 64's
+        self.assertAlmostEqual(
+            testers[1]["ports"]["0"]["tx_pps"],
+            (8000 - 2000) / (10.0 * self._tick_gap(1)), places=6)
+
+    def _tick_gap(self, read_index):
+        lua = FakeLuaClient.instances[0]
+        ticks = [r[0] for r in lua.reads if r[1].endswith("opackets")]
+        return ticks[2 * read_index + 1] - ticks[2 * read_index]
+
+    def test_dut_command_stream_unchanged(self):
+        # the send() refactor must not disturb the DUT side of the flow
+        self.prime_counters([1000, 5000], [200, 600])
+        self.run_lua_case()
+        self.assertEqual(self.dut_sessions[0].commands, [
+            "set fwd rxonly",
+            "start",
+            "clear port stats all",
+            "clear fwd stats all",
+        ] + ["show port stats all"] * 15 + [
+            "show fwd stats all",
+            "show port xstats all",
+            "quit",
+        ])
 
 
 class TestCollectEnvironment(RunCaseHarness):

@@ -13,6 +13,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from common.cli_session import CliSession
 from common.config import CaseConfig, GlobalConfig
+from common.lua_client import PktgenLuaClient
 from common.parser import parse_port_stats, parse_fwd_stats, parse_xstats
 from common.pktgen_screen import parse_main_page
 from common.ports import eal_with_ports, mentions_ports, select_ports
@@ -80,6 +81,59 @@ def _rates(samples: List[Dict[str, Any]], ports: List[int],
             "tx_line_rate_pct": line_rate_pct(tx_pps, size),
         }
     return rates
+
+
+def _port_stats_expr(port: int, field: str) -> str:
+    """Lua expression for one cumulative pktgen port counter.
+
+    pktgen.portStats(p, "rate")[p].opackets/ipackets are rte_eth_stats
+    totals (the "rate" aliases are the same accumulated values).
+    """
+    return 'pktgen.portStats(%d, "rate")[%d].%s' % (port, port, field)
+
+
+def _lua_rate(first: Optional[int], last: Optional[int],
+              dt: float) -> Optional[float]:
+    """pps from a cumulative-counter delta over the read window.
+
+    Unreadable counters yield None (the report shows "-"); a zero window
+    or non-monotonic counters yield 0.0, mirroring _rates.
+    """
+    if first is None or last is None:
+        return None
+    delta = last - first
+    if dt <= 0 or delta < 0:
+        return 0.0
+    return delta / dt
+
+
+def _lua_tester_stats(pktgen_lua: PktgenLuaClient,
+                      base: Dict[int, Tuple[float, Optional[int],
+                                            Optional[int]]],
+                      ports: List[int],
+                      clock: Callable[[], float]) -> Dict[str, Any]:
+    """Read pktgen's own counters over the REPL and rate them against the
+    baseline taken right after `start`.
+
+    Field note: the CLI/redisplay path (parse_main_page) fills rx_pps/
+    tx_pps/rx_pkts/tx_pkts/rx_mbps/tx_mbps per port, while this path
+    fills tx_pps/rx_pps/opackets/ipackets. Downstream (report_html's
+    tester column) only reads tx_pps, which both modes provide.
+    """
+    ports_out: Dict[str, Any] = {}
+    for port in ports:
+        t = clock()
+        opackets = pktgen_lua.read_int(_port_stats_expr(port, "opackets"))
+        ipackets = pktgen_lua.read_int(_port_stats_expr(port, "ipackets"))
+        t0, o0, i0 = base[port]
+        dt = t - t0
+        ports_out[str(port)] = {
+            "tx_pps": _lua_rate(o0, opackets, dt),
+            "rx_pps": _lua_rate(i0, ipackets, dt),
+            "opackets": opackets,
+            "ipackets": ipackets,
+        }
+    return {"ports": ports_out}
 
 
 def _reported_pps(samples: List[Dict[str, Any]], ports: List[int],
@@ -209,12 +263,20 @@ def run_case(spec: CaseSpec, cfg: CaseConfig, gcfg: GlobalConfig,
                                        len(cfg.arg_groups), launch))
         dut_sess = CliSession(dut_ssh, launch, TESTPMD_PROMPT)
         pktgen_sess = None
+        pktgen_lua = None
         if spec.tx_side == "tester":
             # pktgen needs a pty but must own it directly (an interactive
             # shell in between swallows input), and its full-screen CLI has
             # no line prompt protocol, so commands go out blind.
             pktgen_sess = CliSession(tester_ssh, gcfg.tester.pktgen_cmd,
                                      PKTGEN_PROMPT, mode="blind")
+            if gcfg.tester.pktgen_lua_port:
+                # socket+Lua mode: the pty session above still carries the
+                # launch (pktgen aborts without a tty, and the per-group
+                # pkill below kills it, so it relaunches every group);
+                # commands and counter reads then go over the TCP REPL.
+                pktgen_lua = PktgenLuaClient(gcfg.tester.ip,
+                                             gcfg.tester.pktgen_lua_port)
         group_result: Dict[str, Any] = {
             "eal_args": group.eal_args,
             "testpmd_args": group.testpmd_args,
@@ -232,19 +294,32 @@ def run_case(spec: CaseSpec, cfg: CaseConfig, gcfg: GlobalConfig,
                 dut_sess.cmd("start")
             if pktgen_sess is not None:
                 pktgen_sess.start()
-                # defensive: make sure every used port starts stopped
-                for port in ports:
-                    pktgen_sess.cmd("stop %d" % port)
-                # kill TX pacing: pktgen derives tx_cycles from burst count
-                # x cycles-per-burst at startup and gates every TX burst on
-                # it (pktgen.c tx_next_cycle); 0 means send at full speed
-                for port in ports:
-                    pktgen_sess.cmd("set %d tx_cycles 0" % port)
+                if pktgen_lua is not None:
+                    # socket+Lua setup mirrors the blind-CLI setup below
+                    # (defensive stop + kill the TX pacing gate); the
+                    # screen repaints are switched off because nobody
+                    # scrapes them in this mode
+                    pktgen_lua.start()
+                    pktgen_lua.cmd('pktgen.screen("off")')
+                    for port in ports:
+                        pktgen_lua.cmd("pktgen.stop(%d)" % port)
+                    for port in ports:
+                        pktgen_lua.cmd("pktgen.set(%d, 'cycles', 0)" % port)
+                else:
+                    # defensive: make sure every used port starts stopped
+                    for port in ports:
+                        pktgen_sess.cmd("stop %d" % port)
+                    # kill TX pacing: pktgen derives tx_cycles from burst
+                    # count x cycles-per-burst at startup and gates every
+                    # TX burst on it (pktgen.c tx_next_cycle); 0 means
+                    # send at full speed
+                    for port in ports:
+                        pktgen_sess.cmd("set %d tx_cycles 0" % port)
 
             for size in cfg.packet_sizes:
                 size_result = _run_one_size(
-                    spec, dut_sess, pktgen_sess, ports, size, interval,
-                    writer, gi, len(cfg.arg_groups), clock, sleep)
+                    spec, dut_sess, pktgen_sess, pktgen_lua, ports, size,
+                    interval, writer, gi, len(cfg.arg_groups), clock, sleep)
                 group_result["sizes"].append(size_result)
                 rate = size_result["rate"]
                 for port in ports:
@@ -265,9 +340,18 @@ def run_case(spec: CaseSpec, cfg: CaseConfig, gcfg: GlobalConfig,
                         row[row_key] = xs.get(xkey, 0) or 0
                     summary_rows.append(row)
         finally:
+            if pktgen_lua is not None:
+                # graceful exit via the REPL (pktgen.quit()); the pty
+                # session below only carried the launch in this mode
+                pktgen_lua.quit()
+                lua_transcript = pktgen_lua.transcript()
+            else:
+                lua_transcript = None
             if pktgen_sess is not None:
                 pktgen_sess.quit()
                 tester_transcripts.append(pktgen_sess.transcript())
+            if lua_transcript is not None:
+                tester_transcripts.append(lua_transcript)
             dut_sess.quit()
             dut_transcripts.append(dut_sess.transcript())
             # Best effort: a quit racing console output can leave the app
@@ -292,31 +376,60 @@ def run_case(spec: CaseSpec, cfg: CaseConfig, gcfg: GlobalConfig,
 
 
 def _run_one_size(spec: CaseSpec, dut_sess: Any, pktgen_sess: Any,
+                  pktgen_lua: Optional[PktgenLuaClient],
                   ports: List[int], size: int, interval: float,
                   writer: ResultWriter, gi: int,
                   n_groups: int, clock: Callable[[], float],
                   sleep: Callable[[float], None]) -> Dict[str, Any]:
-    """One (group, packet size) iteration: clear, run traffic, sample, stop."""
+    """One (group, packet size) iteration: clear, run traffic, sample, stop.
+
+    pktgen control lines go to the TCP Lua REPL when pktgen_lua is set,
+    otherwise out blind over the pty (identical ordering either way).
+    """
     if spec.tx_side == "dut":
         dut_sess.cmd("clear port stats all")
         dut_sess.cmd("clear fwd stats all")
         dut_sess.cmd("set txpkts %d" % (size - CRC_LEN))
         dut_sess.cmd("start")
     else:
+        def send(lua_line: str, cli_line: str) -> None:
+            if pktgen_lua is not None:
+                pktgen_lua.cmd(lua_line)
+            else:
+                pktgen_sess.cmd(cli_line)
+
+        # (Lua line, CLI line) pairs keep the two modes one-to-one
+        tester_base: Dict[int, Tuple[float, Optional[int],
+                                     Optional[int]]] = {}
         for port in ports:
-            pktgen_sess.cmd("range %d size start %d" % (port, size))
-            pktgen_sess.cmd("range %d size min %d" % (port, size))
-            pktgen_sess.cmd("range %d size max %d" % (port, size))
-            pktgen_sess.cmd("range %d size increment 0" % port)
-            pktgen_sess.cmd("set %d size %d" % (port, size))
-            pktgen_sess.cmd("enable %d range" % port)
+            send("pktgen.range.pkt_size(%d, 'start', %d)" % (port, size),
+                 "range %d size start %d" % (port, size))
+            send("pktgen.range.pkt_size(%d, 'min', %d)" % (port, size),
+                 "range %d size min %d" % (port, size))
+            send("pktgen.range.pkt_size(%d, 'max', %d)" % (port, size),
+                 "range %d size max %d" % (port, size))
+            send("pktgen.range.pkt_size(%d, 'inc', 0)" % port,
+                 "range %d size increment 0" % port)
+            send("pktgen.set(%d, 'size', %d)" % (port, size),
+                 "set %d size %d" % (port, size))
+            send("pktgen.set_range(%d, 'on')" % port,
+                 "enable %d range" % port)
         # pktgen 24.10 has no str/stp aliases; use start/stop per port.
         for port in ports:
-            pktgen_sess.cmd("stop %d" % port)
+            send("pktgen.stop(%d)" % port, "stop %d" % port)
         dut_sess.cmd("clear port stats all")
         dut_sess.cmd("clear fwd stats all")
         for port in ports:
-            pktgen_sess.cmd("start %d" % port)
+            send("pktgen.start(%d)" % port, "start %d" % port)
+        if pktgen_lua is not None:
+            # baseline for the tester-side pps window: cumulative
+            # counters read right after the traffic started
+            for port in ports:
+                t = clock()
+                tester_base[port] = (
+                    t,
+                    pktgen_lua.read_int(_port_stats_expr(port, "opackets")),
+                    pktgen_lua.read_int(_port_stats_expr(port, "ipackets")))
 
     # -- settle phase: let the engine reach steady state before the
     # official sampling. The settle shows are observational only and are
@@ -358,17 +471,24 @@ def _run_one_size(spec: CaseSpec, dut_sess: Any, pktgen_sess: Any,
     if spec.tx_side == "dut":
         dut_sess.cmd("stop")
     else:
-        # snapshot the tester's own view while traffic still runs: force
-        # one clean repaint and read the painted Main Page (per-port
-        # pps/pkts) so the offered load is recorded beside the DUT numbers
-        frame = pktgen_sess.cmd_read("redisplay", delay=1.0)
-        tester_stats = parse_main_page(frame)
-        writer.append_text(
-            "# tester screen case=%s group=%d/%d size=%d\n%s\n"
-            % (spec.id, gi, n_groups, size, frame),
-            "tester_screen.log")
+        if pktgen_lua is not None:
+            # read pktgen's own counters over the REPL (replaces the
+            # screen repaint scrape below) before the ports stop
+            tester_stats = _lua_tester_stats(pktgen_lua, tester_base,
+                                              ports, clock)
+        else:
+            # snapshot the tester's own view while traffic still runs:
+            # force one clean repaint and read the painted Main Page
+            # (per-port pps/pkts) so the offered load is recorded beside
+            # the DUT numbers
+            frame = pktgen_sess.cmd_read("redisplay", delay=1.0)
+            tester_stats = parse_main_page(frame)
+            writer.append_text(
+                "# tester screen case=%s group=%d/%d size=%d\n%s\n"
+                % (spec.id, gi, n_groups, size, frame),
+                "tester_screen.log")
         for port in ports:
-            pktgen_sess.cmd("stop %d" % port)
+            send("pktgen.stop(%d)" % port, "stop %d" % port)
 
     fwd_stats = parse_fwd_stats(dut_sess.cmd("show fwd stats all"))
     xstats = parse_xstats(dut_sess.cmd("show port xstats all"))
