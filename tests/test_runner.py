@@ -277,17 +277,16 @@ class TestTesterSideCase(RunCaseHarness):
         ])
 
     def test_pktgen_command_stream(self):
-        # a stop/start cycle collapses TX on the txonly fork (measured),
-        # so sizes switch by live range reconfig: the setup stop is the
-        # only stop, the first size starts once, nothing stops after
+        # per size: stop -> enable range -> range fields -> set size ->
+        # start; the tx mempool only reseeds on a start from stopped
         self.assertEqual(self.pktgen_sessions[0].commands, [
             "stop 0",
+            "enable 0 range",
             "range 0 size start 64",
             "range 0 size min 64",
             "range 0 size max 64",
             "range 0 size increment 0",
             "set 0 size 64",
-            "enable 0 range",
             "start 0",
             "redisplay",
             "quit",
@@ -444,18 +443,18 @@ class TestDualPortCase(RunCaseHarness):
         self.assertEqual(self.pktgen_sessions[0].commands, [
             "stop 0",
             "stop 1",
+            "enable 0 range",
             "range 0 size start 64",
             "range 0 size min 64",
             "range 0 size max 64",
             "range 0 size increment 0",
             "set 0 size 64",
-            "enable 0 range",
+            "enable 1 range",
             "range 1 size start 64",
             "range 1 size min 64",
             "range 1 size max 64",
             "range 1 size increment 0",
             "set 1 size 64",
-            "enable 1 range",
             "start 0",
             "start 1",
             "redisplay",
@@ -494,8 +493,8 @@ class TestLuaSocketMode(RunCaseHarness):
 
     def prime_counters(self, opackets, ipackets):
         FakeLuaClient.values = {
-            'pktgen.portStats(0, "rate")[0].opackets': list(opackets),
-            'pktgen.portStats(0, "rate")[0].ipackets': list(ipackets),
+            'pktgen.portStats(0, "port")[0].opackets': list(opackets),
+            'pktgen.portStats(0, "port")[0].ipackets': list(ipackets),
         }
 
     def run_lua_case(self, sizes=(64,)):
@@ -508,11 +507,12 @@ class TestLuaSocketMode(RunCaseHarness):
         self.assertEqual(len(FakeLuaClient.instances), 1)
         lua = FakeLuaClient.instances[0]
         self.assertEqual((lua.host, lua.port), ("tester-ip", 22022))
-        # the pty session launched pktgen and did nothing else: every
-        # control line went over the Lua socket
+        # the pty session carries every config line (the Lua socket
+        # drops config commands on the lab build); the socket only reads
         self.assertEqual(len(self.pktgen_sessions), 1)
         self.assertEqual(self.pktgen_sessions[0].mode, "blind")
-        self.assertEqual(self.pktgen_sessions[0].commands, ["quit"])
+        self.assertIn("stop 0", self.pktgen_sessions[0].commands)
+        self.assertIn("start 0", self.pktgen_sessions[0].commands)
         # no screen frame is scraped in this mode
         self.assertFalse((self.out_dir / "tester_screen.log").exists())
         # both transcripts land in session_tester.log, launch first
@@ -526,29 +526,33 @@ class TestLuaSocketMode(RunCaseHarness):
         self.prime_counters([1000] * 15 + [2000] * 15,
                             [200] * 15 + [400] * 15)
         self.run_lua_case(sizes=(64, 128))
-        # setup sends only the lab-verified recipe (enable range); the
-        # first size starts once; no stop anywhere (a stop/start cycle
-        # collapses TX on the txonly fork)
-        expected = ["pktgen.set_range(0, 'on')"]
+        # config goes over the pty CLI: per size stop -> enable range ->
+        # range fields -> set size -> start; the tx mempool only reseeds
+        # on a start from the stopped state
+        pty_expected = []
         for size in (64, 128):
-            expected += [
-                "pktgen.range.pkt_size(0, 'start', %d)" % size,
-                "pktgen.range.pkt_size(0, 'min', %d)" % size,
-                "pktgen.range.pkt_size(0, 'max', %d)" % size,
-                "pktgen.range.pkt_size(0, 'inc', 0)",
-                "pktgen.set(0, 'size', %d)" % size,
-                "pktgen.set_range(0, 'on')",
+            pty_expected += [
+                "stop 0",
+                "enable 0 range",
+                "range 0 size start %d" % size,
+                "range 0 size min %d" % size,
+                "range 0 size max %d" % size,
+                "range 0 size increment 0",
+                "set 0 size %d" % size,
+                "start 0",
             ]
-            if size == 64:
-                expected.append("pktgen.start(0)")
-            # one counter pair per DUT show: 5 settle + 10 samples
+        pty_expected.append("quit")
+        self.assertEqual(self.pktgen_sessions[0].commands, pty_expected)
+        # the socket only carries counter reads (one pair per DUT show)
+        lua_expected = []
+        for _size in (64, 128):
             for _ in range(SETTLE_SAMPLES + SAMPLE_COUNT):
-                expected += [
-                    '=pktgen.portStats(0, "rate")[0].opackets',
-                    '=pktgen.portStats(0, "rate")[0].ipackets',
+                lua_expected += [
+                    '=pktgen.portStats(0, "port")[0].opackets',
+                    '=pktgen.portStats(0, "port")[0].ipackets',
                 ]
-        expected.append("pktgen.quit()")
-        self.assertEqual(FakeLuaClient.instances[0].commands, expected)
+        lua_expected.append("pktgen.quit()")
+        self.assertEqual(FakeLuaClient.instances[0].commands, lua_expected)
 
     def test_tester_pps_from_sample_window_counter_deltas(self):
         # settle reads (5) then sample reads (10), one pair per DUT show

@@ -86,10 +86,11 @@ def _rates(samples: List[Dict[str, Any]], ports: List[int],
 def _port_stats_expr(port: int, field: str) -> str:
     """Lua expression for one cumulative pktgen port counter.
 
-    pktgen.portStats(p, "rate")[p].opackets/ipackets are rte_eth_stats
-    totals (the "rate" aliases are the same accumulated values).
+    pktgen.portStats(p, "port")[p].opackets/ipackets come from
+    prev_stats (rte_eth_stats totals since pktgen started). The "rate"
+    table is per-second-reset and useless for first-vs-last deltas.
     """
-    return 'pktgen.portStats(%d, "rate")[%d].%s' % (port, port, field)
+    return 'pktgen.portStats(%d, "port")[%d].%s' % (port, port, field)
 
 
 def _lua_rate(first: Optional[int], last: Optional[int],
@@ -319,28 +320,19 @@ def run_case(spec: CaseSpec, cfg: CaseConfig, gcfg: GlobalConfig,
             if pktgen_sess is not None:
                 pktgen_sess.start()
                 if pktgen_lua is not None:
-                    # socket+Lua setup mirrors the lab-verified console
-                    # recipe (enable range, nothing else). Do NOT send
-                    # pktgen.stop()/set('cycles', 0) here and do NOT send
-                    # pktgen.screen("off"): on this txonly fork
-                    # screen("off") stops TX traffic entirely, and both
-                    # stop and cycles 0 diverge from the recipe the lab
-                    # confirmed freeze-free. tx_cycles is derived from
-                    # burst x cycles-per-burst at startup; the default
-                    # pacing is already line rate.
+                    # the socket carries cumulative counter reads only;
+                    # every config line travels over the pty CLI because
+                    # the lab build's Lua REPL silently drops config
+                    # commands (measured: frames stay at the 64B default
+                    # while the same lines typed on the console apply).
+                    # No tx_cycles 0 and no screen off: both measured
+                    # harmful on this fork.
                     pktgen_lua.start()
-                    for port in ports:
-                        pktgen_lua.cmd("pktgen.set_range(%d, 'on')" % port)
-                else:
-                    # defensive: make sure every used port starts stopped
-                    for port in ports:
-                        pktgen_sess.cmd("stop %d" % port)
 
             for size in cfg.packet_sizes:
                 size_result = _run_one_size(
                     spec, dut_sess, pktgen_sess, pktgen_lua, ports, size,
-                    interval, writer, gi, len(cfg.arg_groups), clock, sleep,
-                    first_size=not group_result["sizes"])
+                    interval, writer, gi, len(cfg.arg_groups), clock, sleep)
                 group_result["sizes"].append(size_result)
                 # incremental flush: a Ctrl+C mid-run keeps every
                 # completed size on disk for the report
@@ -404,16 +396,17 @@ def _run_one_size(spec: CaseSpec, dut_sess: Any, pktgen_sess: Any,
                   ports: List[int], size: int, interval: float,
                   writer: ResultWriter, gi: int,
                   n_groups: int, clock: Callable[[], float],
-                  sleep: Callable[[float], None],
-                  first_size: bool = False) -> Dict[str, Any]:
+                  sleep: Callable[[float], None]) -> Dict[str, Any]:
     """One (group, packet size) iteration: configure, sample.
 
-    pktgen control lines go to the TCP Lua REPL when pktgen_lua is set,
-    otherwise out blind over the pty (identical ordering either way).
-    On the txonly fork a stop/start cycle collapses TX to ~1% (measured
-    on the lab tester), so sizes switch by live range reconfig while
-    traffic keeps running; the first size starts the ports once and
-    nothing ever stops them until the group teardown.
+    Every config line goes over the pty CLI (stop, range fields, set
+    size, start): the lab build's Lua REPL silently drops config
+    commands, and the tx mempool only reseeds on a start from the
+    stopped state, so each size runs stop -> config -> start. A
+    restart is safe here because tx_cycles stays at the fork default;
+    with cycles 0 a restart collapses TX (measured). Counter reads go
+    over the TCP Lua REPL when pktgen_lua is set, otherwise the
+    end-of-window screen frame is scraped (blind mode).
     """
     if spec.tx_side == "dut":
         dut_sess.cmd("clear port stats all")
@@ -421,33 +414,21 @@ def _run_one_size(spec: CaseSpec, dut_sess: Any, pktgen_sess: Any,
         dut_sess.cmd("set txpkts %d" % (size - CRC_LEN))
         dut_sess.cmd("start")
     else:
-        def send(lua_line: str, cli_line: str) -> None:
-            if pktgen_lua is not None:
-                pktgen_lua.cmd(lua_line)
-            else:
-                pktgen_sess.cmd(cli_line)
-
-        # (Lua line, CLI line) pairs keep the two modes one-to-one
+        # enable range needs a stopped port; the stop also lets the
+        # start below reseed the tx mempool with the new size
         for port in ports:
-            send("pktgen.range.pkt_size(%d, 'start', %d)" % (port, size),
-                 "range %d size start %d" % (port, size))
-            send("pktgen.range.pkt_size(%d, 'min', %d)" % (port, size),
-                 "range %d size min %d" % (port, size))
-            send("pktgen.range.pkt_size(%d, 'max', %d)" % (port, size),
-                 "range %d size max %d" % (port, size))
-            send("pktgen.range.pkt_size(%d, 'inc', 0)" % port,
-                 "range %d size increment 0" % port)
-            send("pktgen.set(%d, 'size', %d)" % (port, size),
-                 "set %d size %d" % (port, size))
-            send("pktgen.set_range(%d, 'on')" % port,
-                 "enable %d range" % port)
+            pktgen_sess.cmd("stop %d" % port)
+        for port in ports:
+            pktgen_sess.cmd("enable %d range" % port)
+            pktgen_sess.cmd("range %d size start %d" % (port, size))
+            pktgen_sess.cmd("range %d size min %d" % (port, size))
+            pktgen_sess.cmd("range %d size max %d" % (port, size))
+            pktgen_sess.cmd("range %d size increment 0" % port)
+            pktgen_sess.cmd("set %d size %d" % (port, size))
         dut_sess.cmd("clear port stats all")
         dut_sess.cmd("clear fwd stats all")
-        if first_size:
-            # one start per port, after the first size is configured;
-            # pktgen has no auto-send at launch (measured)
-            for port in ports:
-                send("pktgen.start(%d)" % port, "start %d" % port)
+        for port in ports:
+            pktgen_sess.cmd("start %d" % port)
 
     def _read_tester_counters(entry: Dict[str, Any]) -> None:
         """Pair one pktgen counter snapshot with a DUT show point.
@@ -516,8 +497,8 @@ def _run_one_size(spec: CaseSpec, dut_sess: Any, pktgen_sess: Any,
             # the DUT numbers
             frame = pktgen_sess.cmd_read("redisplay", delay=1.0)
             tester_stats = parse_main_page(frame)
-        # no stop here: a stop/start cycle collapses TX on the txonly
-        # fork; the ports keep sending until the group teardown
+        # no stop after sampling: the next size stops the ports before
+        # its reconfig, and the last window runs until group teardown
 
     fwd_stats = parse_fwd_stats(dut_sess.cmd("show fwd stats all"))
     xstats = parse_xstats(dut_sess.cmd("show port xstats all"))
