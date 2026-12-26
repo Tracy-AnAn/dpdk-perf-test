@@ -10,7 +10,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 - `develop`：日常开发基线
 - `feature/xxx`：功能开发（从 develop 拉出）
-- `hotfix/xxxx`：紧急修复（从 master/生产态拉出）
+- `hotfix/xxxx`：紧急修复（从 develop/feature/release 分支拉出）
 - `release/xxx`：发布准备（从 develop 拉出，合回 develop 与 master）
 
 ## 常用命令
