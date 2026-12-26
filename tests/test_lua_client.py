@@ -7,20 +7,28 @@ import unittest
 
 from common.lua_client import LUA_DONE, PktgenLuaClient, PktgenLuaError
 
+# the exact sentinel command the client sends; the fake answers it with
+# the bare token (what the real REPL's print puts on the socket)
+SENTINEL_CMD = 'print("__PKTGEN" .. "_LUA_DONE__")'
+
 
 class FakeReplServer(object):
     """Threaded stand-in for pktgen's Lua socket REPL.
 
-    Line protocol only, no evaluation: a `print("<text>")` line is
-    echoed back as the bare text (what the real REPL prints when it
-    executes our sentinel print), a line starting with "=" gets the
-    canned reply keyed by the expression, any other exact line gets its
-    canned reply, and everything else is ignored.
+    Models the measured protocol: every input line is ECHOED back (the
+    real REPL's pushline printf) -- including the sentinel command,
+    whose echo must not match the token -- then a `print("RESULT=" ..
+    tostring(<expr>))` line gets the canned value as a RESULT= reply,
+    the sentinel command gets the bare token, and any other exact line
+    gets its canned reply. With glue=True a repaint cursor escape (no
+    newline) is prepended to every reply, exercising the token/regex
+    matching that line-based parsing would fail on.
     """
 
-    def __init__(self, replies=None, close_on_command=False):
+    def __init__(self, replies=None, close_on_command=False, glue=False):
         self.replies = dict(replies or {})
         self.close_on_command = close_on_command
+        self.glue = glue
         self.lines = []
         self._sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         self._sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -31,6 +39,13 @@ class FakeReplServer(object):
         self._thread = threading.Thread(target=self._serve)
         self._thread.daemon = True
         self._thread.start()
+
+    def _emit(self, conn, text):
+        # the screen repaint thread shares fd 1 and its cursor escapes
+        # carry no newline, so replies can arrive glued mid-line
+        if self.glue:
+            text = "\x1b[10;1H" + text
+        conn.sendall(text.encode("utf-8"))
 
     def _serve(self):
         try:
@@ -56,20 +71,19 @@ class FakeReplServer(object):
                 self.lines.append(line)
                 if self.close_on_command:
                     break  # die mid-command, before any sentinel
-                if "__PKTGEN_LUA_DONE__" in line:
-                    conn.sendall(("__PKTGEN_LUA_DONE__\n").encode("utf-8"))
+                if line == SENTINEL_CMD:
+                    self._emit(conn, LUA_DONE + "\n")
                     continue
-                m = re.search(r'io\.write\("RESULT=", tostring\((.*)\), "',
-                              line)
+                m = re.search(
+                    r'print\("RESULT=" \.\. tostring\((.*)\)\)$', line)
                 if m:
                     reply = self.replies.get(m.group(1))
                     if reply is not None:
-                        conn.sendall(("RESULT=%s\n" % reply)
-                                     .encode("utf-8"))
+                        self._emit(conn, "RESULT=%s\n" % reply)
                     continue
                 reply = self.replies.get(line)
                 if reply is not None:
-                    conn.sendall((reply + "\n").encode("utf-8"))
+                    self._emit(conn, reply + "\n")
 
     def stop(self):
         try:
@@ -100,13 +114,21 @@ class LuaClientCase(unittest.TestCase):
         self.client.start()
         self.assertEqual(self.client.cmd("pktgen.hello()"), "hello 42")
         self.assertEqual(self.client.cmd("pktgen.silent()"), "")
-        # the io.write sentinel traveled right after the command line
+        # the print sentinel traveled right after the command line
         self.assertEqual(self.server.lines[:4], [
             "pktgen.hello()",
-            'io.write("%s\\n") io.stdout:flush()' % LUA_DONE,
+            SENTINEL_CMD,
             "pktgen.silent()",
-            'io.write("%s\\n") io.stdout:flush()' % LUA_DONE,
+            SENTINEL_CMD,
         ])
+
+    def test_sentinel_echo_never_matches_token(self):
+        # the echo of the sentinel command shows the expression, not the
+        # concatenated token, so the client cannot complete on the echo
+        self.assertNotIn(LUA_DONE, SENTINEL_CMD)
+        self.client.start()
+        # silent command: no reply at all, the token is still found
+        self.assertEqual(self.client.cmd("pktgen.silent()"), "")
 
     def test_read_int_returns_last_integer_of_reply(self):
         self.client.start()
@@ -116,6 +138,18 @@ class LuaClientCase(unittest.TestCase):
         self.assertEqual(self.client.read_int("pktgen.echo()"), 7)
         # a non-integer RESULT value reads as None
         self.assertIsNone(self.client.read_int("pktgen.silent()"))
+
+    def test_read_int_survives_glued_repaint_fragments(self):
+        server = FakeReplServer(
+            replies={'pktgen.portStats(0, "rate")[0].opackets': "37202500"},
+            glue=True)
+        self.addCleanup(server.stop)
+        client = PktgenLuaClient("127.0.0.1", server.port, timeout=2.0)
+        self.addCleanup(client.close)
+        client.start()
+        self.assertEqual(
+            client.read_int('pktgen.portStats(0, "rate")[0].opackets'),
+            37202500)
 
     def test_read_int_returns_none_without_digits(self):
         self.server.replies["pktgen.echo()"] = "no digits here"
@@ -140,6 +174,38 @@ class LuaClientCase(unittest.TestCase):
         message = str(ctx.exception)
         self.assertIn("127.0.0.1:%d" % server.port, message)
         self.assertIn("sentinel", message)
+
+    def test_cmd_wall_deadline_fires_without_sentinel(self):
+        # a server that accepts but never emits the sentinel: the wall
+        # clock must raise even though nothing is wrong with the socket
+        server = FakeReplServer()
+        server.replies["pktgen.hang()"] = None
+        # glue nothing, reply nothing: strip the sentinel handling by
+        # pointing the fake at a command it never answers... the fake
+        # always answers the sentinel command, so simulate a mute
+        # server by closing over a raw socket instead
+        server.stop()
+        listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self.addCleanup(listener.close)
+        listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(1)
+        port = listener.getsockname()[1]
+        holder = []  # keep the accepted socket open but forever mute
+
+        def serve():
+            conn, _ = listener.accept()
+            holder.append(conn)
+            conn.recv(4096)
+
+        threading.Thread(target=serve, daemon=True).start()
+        client = PktgenLuaClient("127.0.0.1", port, timeout=2.0)
+        self.addCleanup(client.close)
+        client.start()
+        client._CMD_TIMEOUT = 1.0
+        with self.assertRaises(PktgenLuaError) as ctx:
+            client.cmd("pktgen.hang()")
+        self.assertIn("no sentinel within", str(ctx.exception))
 
     def test_close_is_idempotent_and_cmd_after_close_raises(self):
         self.client.start()

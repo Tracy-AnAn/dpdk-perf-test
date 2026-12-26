@@ -39,14 +39,14 @@ python3 report_html.py result/<时间戳目录> [更多目录...]               
 两台机器、两种控制面：
 - **DUT（testpmd）**：`common/ssh.py::ShellChannel` + `CliSession(mode="shell")`，提示符同步。`send()` 的完成判定是**行首裸提示符**（`^testpmd> $`）——命令回显行本身含提示符，忙 DUT 上真输出会晚于静默窗到达，按"任意位置出现提示符"判定会截断输出（真实事故：xstats 全空）。提示符后的异步驱动消息靠 0.5s 静默窗吸收。
 - **仪表（pktgen）**：两种控制通道，由 `tester.pktgen_lua_port` 分派（非空 = socket+Lua）。
-  - **CLI 盲发（缺省）**：`CliSession(mode="blind")`，经 `exec_channel`（exec+pty，**中间不能隔登录 shell，否则输入被吞**）直管 pty。就绪门 = `Pktgen:/>` 出现；命令盲发（0.2s 延迟不解析回执）；唯一回读是每包长采样末的 `redisplay` 帧（`cmd_read`），由 `common/pktgen_screen.py` 按光标定位解析主屏（列→端口映射取自行 2 的 `<id>:` 标签；计数带千分位逗号）。pktgen 启动后会下发 `set <port> tx_cycles 0` 关闭 TX 节拍门控。
-  - **socket+Lua（`common/lua_client.py::PktgenLuaClient`）**：TCP 直连 pktgen 的 Lua REPL（`-g 0.0.0.0:<port>`，需 `-Denable_lua=true` 构建）。行协议无提示符，靠哨兵行同步（`print(LUA_DONE)`）；`cmd` 发 Lua 行带回执，tester 速率改为累加计数差分（基线在 start 后、末读在 stop 前，除以注入时钟差），`session_tester.log` 记完整 Lua 往来。pty 会话仍负责拉起/收尾进程（pktgen 无 tty 会退出、每组 pkill 后重启）。API 面（`pktgen.start/stop/set/range.pkt_size/set_range/portStats/screen`）见其 fork 的 app/lpktgenlib.c。
+  - **CLI 盲发（缺省）**：`CliSession(mode="blind")`，经 `exec_channel`（exec+pty，**中间不能隔登录 shell，否则输入被吞**）直管 pty。就绪门 = `Pktgen:/>` 出现；命令盲发（0.2s 延迟不解析回执）；唯一回读是每包长采样末的 `redisplay` 帧（`cmd_read`），由 `common/pktgen_screen.py` 按光标定位解析主屏（列→端口映射取自行 2 的 `<id>:` 标签；计数带千分位逗号）。**不发** `set <port> tx_cycles 0`：txonly fork 在启动时按 burst×cpb 自算节拍，cycles 0 与台架验证过的免冻配置相悖。
+  - **socket+Lua（`common/lua_client.py::PktgenLuaClient`）**：TCP 直连 pktgen 的 Lua REPL（`-g 0.0.0.0:<port>`，需 fork 的 lua_socket.c 补丁构建：fd1/2 dup2 到 client socket）。实测协议三事实：**输入行有回显**（pushline 的 printf 到 fd1）；**print() 可达 socket**（进程 stdout）；**io.write() 不可达**（写 Lua 默认 io.output，不经重定向）——曾因此误把回显当哨兵（`io.write` 行内含哨兵字面量自匹配），counter 全 null。所以哨兵与计数回读都走 `print()`：哨兵 `print("__PKTGEN" .. "_LUA_DONE__")`（拼接防回显自匹配），计数 `print("RESULT=" .. tostring(expr))`。屏刷线程与 print 共享 fd1 且光标转义无换行，回包会被粘行：哨兵按字节 token 全流匹配、RESULT= 按全文正则解析，**绝不做行首匹配**。`cmd` 有墙钟上限（屏刷持续到达时 recv 空闲超时永不触发）；`ShellChannel.send` 的 deadline 也不再被持续到达的字节豁免。setup 只发 `enable range`（台架验证的免冻序列；不发 stop/cycles/screen off），tester 速率为采样窗口首末累加计数差分。pty 会话仍负责拉起/收尾进程（pktgen 无 tty 会退出、每组 pkill 后重启）。API 面（`pktgen.start/stop/set/range.pkt_size/set_range/portStats/screen`）见其 fork 的 app/lpktgenlib.c。
 
 ## 跨文件的硬约定（改动前必读）
 
 - **端口注入**：case yaml 的 `eal_args` 禁止携带 `-a/-w`（运行前校验拒绝并点名 case 与组号）；端口由 `dut.pcie_addrs` 自动注入——单口 case 取 `dut.single_port`（pcie_addrs 下标），双口按列表顺序。
 - **包长口径**：`packet_sizes` 是线上 L2 帧长（含 4B CRC）；txonly 用例发 `set txpkts <size-4>`，最小 46B；线速% = pps×(size+20)×8/25e9，收发各自计算（`rx_line_rate_pct`/`tx_line_rate_pct`）。
-- **采样**：每包长先 30s 稳定期（5 次 show，存 `settle_samples`）再 10 次正式采样；速率 = 首末计数差 ÷ 真实时间差，双向同时算（txonly 取 tx 为线速方向）。
+- **采样**：每包长先 30s 稳定期（5 次 show，存 `settle_samples`）再 10 次正式采样；速率 = 首末计数差 ÷ 真实时间差，双向同时算（txonly 取 tx 为线速方向）。**tester 侧包长不做 stop/start**：txonly fork 上一次 stop/start 周期会把 TX 打塌到 ~1%（实测 11.6M→145kpps，`set cycles 0` 同杀）；包长切换靠发送中的 range 活配置，首包长配置完 start 一次，之后直到组收尾不再停启。
 - **xstats 键名按网卡代际不同**：xq210a 是 `rx_pkts.nic`，xq2107 是 `rx_pkt.nic`。分母解析一律走 `common/results.py::rx_pkts_nic()`（键名序列 fallback），不要直接 `.get("rx_pkts.nic")`。
 - **`DROP_COUNTERS`（results.py）是单一事实源**：runner 的 summary 行、summary.md 计数列、HTML 图例/面板/表格全部由它驱动，增删计数器只改这一处 + 相应测试。占收包比（分母 `rx_pkts.nic`）只在 HTML 报告；`tx_host_drops` 是发方向计数，只有计数列没有比例列。
 - **旧 result.json 兼容**：无 rx/tx 拆分键的行在 HTML 显示 `-`（不显示伪造 0）；旧 `line_rate_pct` 归入按 case id 推断的加载方向列（case2/case5 = txonly）。

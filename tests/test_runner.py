@@ -168,7 +168,7 @@ class FakeLuaClient(object):
     def start(self):
         return self
 
-    def cmd(self, line):
+    def cmd(self, line, timeout=None):
         self.commands.append(line)
         return ""
 
@@ -277,20 +277,19 @@ class TestTesterSideCase(RunCaseHarness):
         ])
 
     def test_pktgen_command_stream(self):
+        # a stop/start cycle collapses TX on the txonly fork (measured),
+        # so sizes switch by live range reconfig: the setup stop is the
+        # only stop, the first size starts once, nothing stops after
         self.assertEqual(self.pktgen_sessions[0].commands, [
             "stop 0",
-            "set 0 tx_cycles 0",
             "range 0 size start 64",
             "range 0 size min 64",
             "range 0 size max 64",
             "range 0 size increment 0",
             "set 0 size 64",
             "enable 0 range",
-            "stop 0",
             "start 0",
-            # tester screen snapshot lands before the ports stop
             "redisplay",
-            "stop 0",
             "quit",
         ])
 
@@ -307,10 +306,13 @@ class TestTesterSideCase(RunCaseHarness):
                         dut.index("clear fwd stats all"))
         self.assertLess(dut.index("clear fwd stats all"),
                         dut.index("show port stats all"))
-        # traffic stops before it starts, and stops again after sampling
-        self.assertLess(pkt.index("stop 0"), pkt.index("start 0"))
-        self.assertGreater(pkt.index("start 0"), pkt.index("set 0 size 64"))
-        self.assertEqual(pkt[-2], "stop 0")
+        # traffic starts once after the first size config and never
+        # stops until teardown
+        self.assertGreater(pkt.index("start 0"),
+                           pkt.index("enable 0 range"))
+        self.assertEqual(pkt.count("start 0"), 1)
+        self.assertEqual(pkt.count("stop 0"), 1)
+        self.assertEqual(pkt[-2], "redisplay")
         self.assertEqual(pkt[-1], "quit")
 
     def test_settle_before_official_samples(self):
@@ -442,8 +444,6 @@ class TestDualPortCase(RunCaseHarness):
         self.assertEqual(self.pktgen_sessions[0].commands, [
             "stop 0",
             "stop 1",
-            "set 0 tx_cycles 0",
-            "set 1 tx_cycles 0",
             "range 0 size start 64",
             "range 0 size min 64",
             "range 0 size max 64",
@@ -456,13 +456,9 @@ class TestDualPortCase(RunCaseHarness):
             "range 1 size increment 0",
             "set 1 size 64",
             "enable 1 range",
-            "stop 0",
-            "stop 1",
             "start 0",
             "start 1",
             "redisplay",
-            "stop 0",
-            "stop 1",
             "quit",
         ])
         self.assertEqual(result["groups"][0]["ports"], [0, 1])
@@ -530,10 +526,10 @@ class TestLuaSocketMode(RunCaseHarness):
         self.prime_counters([1000] * 15 + [2000] * 15,
                             [200] * 15 + [400] * 15)
         self.run_lua_case(sizes=(64, 128))
-        expected = [
-            "pktgen.stop(0)",
-            "pktgen.set(0, 'cycles', 0)",
-        ]
+        # setup sends only the lab-verified recipe (enable range); the
+        # first size starts once; no stop anywhere (a stop/start cycle
+        # collapses TX on the txonly fork)
+        expected = ["pktgen.set_range(0, 'on')"]
         for size in (64, 128):
             expected += [
                 "pktgen.range.pkt_size(0, 'start', %d)" % size,
@@ -542,16 +538,15 @@ class TestLuaSocketMode(RunCaseHarness):
                 "pktgen.range.pkt_size(0, 'inc', 0)",
                 "pktgen.set(0, 'size', %d)" % size,
                 "pktgen.set_range(0, 'on')",
-                "pktgen.stop(0)",
-                "pktgen.start(0)",
             ]
+            if size == 64:
+                expected.append("pktgen.start(0)")
             # one counter pair per DUT show: 5 settle + 10 samples
             for _ in range(SETTLE_SAMPLES + SAMPLE_COUNT):
                 expected += [
                     '=pktgen.portStats(0, "rate")[0].opackets',
                     '=pktgen.portStats(0, "rate")[0].ipackets',
                 ]
-            expected.append("pktgen.stop(0)")
         expected.append("pktgen.quit()")
         self.assertEqual(FakeLuaClient.instances[0].commands, expected)
 
